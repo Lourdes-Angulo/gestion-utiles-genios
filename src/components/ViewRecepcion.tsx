@@ -1,9 +1,10 @@
 import React, { useState, useEffect } from "react";
 
 import { useApp } from "../context/AppContext";
+import { useConsultaAnual } from "../context/ConsultaAnualContext";
 import { useRolInstitucional } from "../lib/useRolInstitucional";
 
-import type { Recepcion } from "../types";
+import type { Estudiante, Recepcion } from "../types";
 
 import {
 
@@ -36,6 +37,8 @@ type ViewRecepcionProps = {
   onLimpiarSeleccion?: () => void;
 };
 
+type EstudianteRecepcion = Pick<Estudiante, "id" | "nombres" | "apellidos" | "nivel" | "grado" | "apoderadoId" | "apoderadoNombre" | "estado">;
+
 export default function ViewRecepcion({
   estudianteSeleccionadoId = null,
   onLimpiarSeleccion,
@@ -43,6 +46,7 @@ export default function ViewRecepcion({
 
   const {
 
+    cliente,
     recepciones,
 
     registrarEntregaRecepcion,
@@ -88,6 +92,78 @@ export default function ViewRecepcion({
 
   // States for Nueva Recepcion Modal
   const [mostrarModalNuevaRecepcion, setMostrarModalNuevaRecepcion] = useState(false);
+  const { seleccionado, errorPeriodos } = useConsultaAnual();
+  const anioRecepcion = seleccionado?.estado === "Activo" ? seleccionado.id : null;
+  const [consultaEstudiantes, setConsultaEstudiantes] = useState<{
+    anioId: string;
+    estudiantes: EstudianteRecepcion[];
+    error: string;
+  } | null>(null);
+
+  useEffect(() => {
+    if (!mostrarModalNuevaRecepcion || !anioRecepcion || errorPeriodos) return;
+
+    let vigente = true;
+    setConsultaEstudiantes(null);
+    async function cargarEstudiantes(anioId: string) {
+      const porId = new Map<string, EstudianteRecepcion>();
+      let fichasRestringidas = false;
+      const tamanoPagina = 500;
+      try {
+        let ultimaMatricula: string | null = null;
+        while (vigente) {
+          const consulta = cliente.from("matriculas")
+            .select("id,nivel,grado,estudiantes(id,nombres,apellidos,apoderadoId,apoderadoNombre,estado)")
+            .eq("anio_id", anioId);
+          if (ultimaMatricula) consulta.gt("id", ultimaMatricula);
+          const { data, error } = await consulta
+            .order("id")
+            .limit(tamanoPagina)
+            .returns<{
+              id: string;
+              nivel: EstudianteRecepcion["nivel"];
+              grado: string;
+              estudiantes: Omit<EstudianteRecepcion, "nivel" | "grado"> | null;
+            }[]>();
+          if (error) throw error;
+          if (!data.length) break;
+          for (const { nivel, grado, estudiantes: estudiante } of data) {
+            if (!estudiante) fichasRestringidas = true;
+            else if (estudiante.estado === "Activo") {
+              porId.set(estudiante.id, { ...estudiante, nivel, grado });
+            }
+          }
+          ultimaMatricula = data[data.length - 1].id;
+        }
+        if (vigente) setConsultaEstudiantes({
+          anioId,
+          estudiantes: [...porId.values()].sort((a, b) =>
+            a.apellidos.localeCompare(b.apellidos, "es") || a.nombres.localeCompare(b.nombres, "es")
+          ),
+          error: fichasRestringidas ? "No se pudieron consultar todas las fichas de las matrículas autorizadas." : "",
+        });
+      } catch (error) {
+        console.error("Error consultando estudiantes para recepción:", error);
+        if (vigente) setConsultaEstudiantes({
+          anioId, estudiantes: [], error: "No se pudieron consultar los estudiantes para este año escolar.",
+        });
+      }
+    }
+    void cargarEstudiantes(anioRecepcion);
+    return () => { vigente = false; };
+  }, [cliente, anioRecepcion, errorPeriodos, mostrarModalNuevaRecepcion]);
+
+  const consultaActiva = consultaEstudiantes?.anioId === anioRecepcion && !errorPeriodos ? consultaEstudiantes : null;
+  const estudiantesConRecepcion = new Set(recepciones.map(r => r.estudianteId));
+  const estudiantesDisponibles = (consultaActiva?.estudiantes ?? [])
+    .filter(est => !estudiantesConRecepcion.has(est.id));
+  const mensajeConsulta = errorPeriodos
+    || (!anioRecepcion ? "Se requiere un año escolar activo para crear una recepción."
+      : !consultaActiva ? "Consultando estudiantes…"
+      : consultaActiva.error || (!estudiantesDisponibles.length ? "No hay estudiantes autorizados disponibles para una nueva recepción en este año escolar." : ""));
+  const listaParaRecepcion = (student: EstudianteRecepcion) => listas.find(l =>
+    l.grado === student.grado && l.nivel === student.nivel && String(l.anioEscolar) === String(seleccionado?.anio)
+  );
 
   const [nuevoRecepEstudianteId, setNuevoRecepEstudianteId] = useState("");
 
@@ -107,11 +183,11 @@ export default function ViewRecepcion({
 
     setNuevoRecepEstudianteId(estId);
 
-    const student = estudiantes.find(e => e.id === estId);
+    const student = estudiantesDisponibles.find(e => e.id === estId);
 
     if (student) {
 
-      const lista = listas.find(l => l.grado === student.grado && l.nivel === student.nivel);
+      const lista = listaParaRecepcion(student);
 
       if (lista) {
 
@@ -161,13 +237,13 @@ export default function ViewRecepcion({
 
     if (guardandoRecepcion) return;
 
-    const student = estudiantes.find(e => e.id === nuevoRecepEstudianteId);
+    const student = estudiantesDisponibles.find(e => e.id === nuevoRecepEstudianteId);
 
     if (!student) return;
 
 
 
-    const lista = listas.find(l => l.grado === student.grado && l.nivel === student.nivel);
+    const lista = listaParaRecepcion(student);
 
     if (!lista) return;
 
@@ -260,11 +336,6 @@ export default function ViewRecepcion({
 
   const { rol } = useRolInstitucional();
   const puedeRegistrar = ["Administrador", "Secretaria", "Profesora", "Auxiliar"].includes(rol ?? "");
-
-
-
-  // Estudiantes que YA tienen una recepción (para no crear duplicados)
-  const estudiantesConRecepcion = new Set(recepciones.map(r => r.estudianteId));
 
 
 
@@ -1436,7 +1507,8 @@ export default function ViewRecepcion({
 
                 <select
 
-                  value={nuevoRecepEstudianteId}
+                  value={estudiantesDisponibles.some(est => est.id === nuevoRecepEstudianteId) ? nuevoRecepEstudianteId : ""}
+                  disabled={!estudiantesDisponibles.length}
 
                   onChange={(e) => handleSelectEstudianteNuevaRecepcion(e.target.value)}
 
@@ -1446,10 +1518,7 @@ export default function ViewRecepcion({
 
                   <option value="">-- Seleccionar Alumno --</option>
 
-                  {estudiantes
-
-                    .filter(est => est.estado === "Activo" && !estudiantesConRecepcion.has(est.id))
-
+                  {estudiantesDisponibles
                     .map(est => (
 
                       <option key={est.id} value={est.id}>
@@ -1463,6 +1532,7 @@ export default function ViewRecepcion({
                   }
 
                 </select>
+                {mensajeConsulta && <p role={errorPeriodos || consultaActiva?.error ? "alert" : "status"}>{mensajeConsulta}</p>}
 
               </div>
 
@@ -1472,13 +1542,13 @@ export default function ViewRecepcion({
 
               {nuevoRecepEstudianteId && (() => {
 
-                const student = estudiantes.find(e => e.id === nuevoRecepEstudianteId);
+                const student = estudiantesDisponibles.find(e => e.id === nuevoRecepEstudianteId);
 
                 if (!student) return null;
 
 
 
-                const lista = listas.find(l => l.grado === student.grado && l.nivel === student.nivel);
+                const lista = listaParaRecepcion(student);
 
 
 
@@ -1716,11 +1786,11 @@ export default function ViewRecepcion({
 
                     (() => {
 
-                      const student = estudiantes.find(e => e.id === nuevoRecepEstudianteId);
+                      const student = estudiantesDisponibles.find(e => e.id === nuevoRecepEstudianteId);
 
                       if (!student) return true;
 
-                      const lista = listas.find(l => l.grado === student.grado && l.nivel === student.nivel);
+                      const lista = listaParaRecepcion(student);
 
                       return !lista;
 
