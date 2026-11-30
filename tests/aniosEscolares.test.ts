@@ -6,6 +6,7 @@ import { grados, sugerirPromocion, validarEvaluacion } from '../src/lib/aniosEsc
 
 const adminSub = '00000000-0000-4000-8000-000000000001';
 const secretariaSub = '00000000-0000-4000-8000-000000000002';
+const directoraSub = '00000000-0000-4000-8000-000000000003';
 
 async function prepararBase() {
   const db = new PGlite();
@@ -19,6 +20,11 @@ async function prepararBase() {
     create table storage.objects(id uuid primary key default gen_random_uuid(),bucket_id text);
     alter table storage.objects enable row level security;
     create table public.usuarios(id text primary key,nombre text,rol text,estado text,"authUserId" uuid,clerk_user_id text,debe_cambiar_contrasena boolean,nivel_asignado text,aula_asignada text);
+    create function public.sigue_usuario_autenticado_id() returns text
+    language sql stable security definer set search_path='' as $$
+      select u.id from public.usuarios u
+      where auth.jwt()->>'sub' in (u."authUserId"::text,u.clerk_user_id)
+    $$;
     create table public.estudiantes(id text primary key,codigo text,nombres text,apellidos text,nivel text,grado text,estado text,"apoderadoId" text,"apoderadoNombre" text);
     create table public.utiles(id text primary key,nombre text,"stockActual" integer,"stockMinimo" integer);
     create table public.listas_utiles(id text primary key,"anioEscolar" text,nivel text,grado text,items jsonb);
@@ -28,6 +34,7 @@ async function prepararBase() {
     insert into public.usuarios values
       ('admin','Administrador','Administrador','Activo','${adminSub}',null,false,null,null),
       ('secretaria','Secretaria','Secretaria','Activo','${secretariaSub}',null,false,null,null),
+      ('directora','Directora','Directora','Activo','${directoraSub}',null,false,null,null),
       ('docente','Profesora','Profesora','Activo',null,'user_docente',false,'Inicial','3 años'),
       ('auxiliar','Auxiliar','Auxiliar','Activo',null,'user_auxiliar',false,'Inicial','4 años');
     insert into public.estudiantes select 'e'||n,'EST-'||n,'Alumno '||n,'Prueba','Inicial','3 años','Activo','ap1','Apoderado' from generate_series(1,9) n;
@@ -37,7 +44,8 @@ async function prepararBase() {
     grant usage on schema public to authenticated;
     grant select,insert,update,delete on all tables in schema public to authenticated;
   `);
-  const migraciones = (await readdir(new URL('../supabase/migrations/', import.meta.url))).filter(f => f.startsWith('20261113')).sort();
+  const migraciones = (await readdir(new URL('../supabase/migrations/', import.meta.url)))
+    .filter(f => f.startsWith('20261113') || f === '20261129_01_alcance_recepcion_anual.sql').sort();
   for (const archivo of migraciones) await db.exec(await readFile(new URL(`../supabase/migrations/${archivo}`, import.meta.url), 'utf8'));
   return db;
 }
@@ -65,6 +73,53 @@ test('Sugerencias individuales de todos los grados y evaluación física', () =>
   assert.equal(sugerirPromocion('Primaria','3 años'), null);
   assert.equal(validarEvaluacion(20,[15,3,0,2,0]), true);
   for (const cantidades of [[15,3,0,3,0],[-1,21,0,0,0],[1.5,18.5,0,0,0],[20,0,0,0]]) assert.equal(validarEvaluacion(20,cantidades), false);
+});
+
+test('Alcance de recepción en 2026 por nivel de Auxiliar y aula anual de Profesora', async t => {
+  const db = await prepararBase();
+  t.after(() => db.close());
+  await identidad(db, adminSub);
+  const activo = (await operar(db,'crear',{ anio:2026,fecha_inicio:'2026-03-01',fecha_fin:'2026-12-20' })).id!;
+  const futuro = (await operar(db,'crear',{ anio:2027,fecha_inicio:'2027-03-01',fecha_fin:'2027-12-20' })).id!;
+  await operar(db,'matricular',{ anio_id:activo,estudiante_id:'e1',nivel:'Inicial',grado:'3 años' });
+  await operar(db,'matricular',{ anio_id:activo,estudiante_id:'e2',nivel:'Inicial',grado:'4 años' });
+  await operar(db,'matricular',{ anio_id:activo,estudiante_id:'e5',nivel:'Primaria',grado:'6to Grado' });
+  await operar(db,'matricular',{ anio_id:futuro,estudiante_id:'e3',nivel:'Inicial',grado:'3 años' });
+  await operar(db,'asignar_personal',{ anio_id:activo,usuario_id:'docente',nivel:'Inicial',grado:'4 años' });
+  await operar(db,'activar',{ anio_id:activo,confirmado:true });
+  await operar(db,'asignar_personal',{ anio_id:futuro,usuario_id:'auxiliar',nivel:'Primaria',grado:'6to Grado' });
+  const visibles = () => escalar(db,`select array_agg(estudiante_id order by estudiante_id) from public.matriculas where anio_id='${activo}'`);
+  for (const sujeto of [adminSub, secretariaSub, directoraSub]) {
+    await identidad(db,sujeto);
+    assert.deepEqual(await visibles(), ['e1','e2','e5']);
+  }
+  await db.exec('reset role');
+  await db.exec("update public.usuarios set aula_asignada=null where id='auxiliar'; update public.usuarios set aula_asignada='3 años' where id='docente'");
+  await identidad(db,'user_docente');
+  assert.deepEqual(await visibles(), ['e2']);
+  await assert.rejects(db.query('select public.sigue_guardar_recepcion_anual($1,$2::jsonb)', ['e1','{}']),/aula asignada/);
+  await identidad(db,'user_auxiliar');
+  assert.deepEqual(await visibles(), ['e1','e2']);
+  await assert.rejects(db.query('select public.sigue_guardar_recepcion_anual($1,$2::jsonb)', ['e5','{}']),/nivel o aula/);
+  await assert.rejects(db.query('select public.sigue_guardar_recepcion_anual($1,$2::jsonb)', ['e3','{}']),/año activo/);
+  const recepcion = await db.query<{ resultado: { estado: string; anio_id: string } }>(
+    'select public.sigue_guardar_recepcion_anual($1,$2::jsonb) as resultado', ['e1','{"u1":0}']
+  );
+  assert.equal(recepcion.rows[0].resultado.estado,'Pendiente');
+  assert.equal(recepcion.rows[0].resultado.anio_id,activo);
+  assert.equal(await escalar(db,'select "stockActual" from public.utiles'),20);
+  assert.equal(await escalar(db,'select count(*)::int from public.movimientos'),0);
+
+  await db.exec('reset role');
+  await db.exec("update public.usuarios set nivel_asignado=null where id='auxiliar'");
+  await identidad(db,'user_auxiliar');
+  assert.equal(await visibles(),null);
+  await assert.rejects(db.query('select public.sigue_guardar_recepcion_anual($1,$2::jsonb)', ['e1','{}']),/nivel o aula/);
+
+  await db.exec('reset role');
+  await db.query("insert into public.asignaciones_personal_anuales(anio_id,usuario_id,nivel,grado,responsable) values($1,'auxiliar','Inicial','4 años','admin')", [activo]);
+  await identidad(db,'user_auxiliar');
+  assert.deepEqual(await visibles(), ['e1','e2']);
 });
 
 test('Ciclo anual con PostgreSQL, RLS y transacciones', async t => {
@@ -137,9 +192,8 @@ test('Ciclo anual con PostgreSQL, RLS y transacciones', async t => {
   });
 
   await t.test('Recepción anual incrementa sólo la diferencia y rechaza un aula ajena', async () => {
-    await identidad(db,'user_auxiliar');
-    await assert.rejects(db.query('select public.sigue_guardar_recepcion_anual($1,$2::jsonb)', ['e1','{"u1":2}']),/aula asignada/);
     await identidad(db,'user_docente');
+    await assert.rejects(db.query('select public.sigue_guardar_recepcion_anual($1,$2::jsonb)', ['e5','{"u1":2}']),/aula asignada/);
     for (let i=0;i<2;i++) await db.query('select public.sigue_guardar_recepcion_anual($1,$2::jsonb)', ['e1','{"u1":2}']);
     assert.equal(await escalar(db,'select "stockActual" from public.utiles'),22);
     assert.equal(await escalar(db,'select count(*)::int from public.recepciones'),1);
