@@ -2,6 +2,7 @@
 
 import React, { useState, useRef } from "react";
 import ViewAniosEscolares from './ViewAniosEscolares';
+import RegularizarMatriculas2026 from './RegularizarMatriculas2026';
 
 import { useApp } from "../context/AppContext";
 
@@ -364,6 +365,7 @@ export default function ViewEstudiantes({
     desactivarEstudiante,
 
     usuarioActivo,
+    rolSesion,
 
     usuarios
 
@@ -857,7 +859,7 @@ export default function ViewEstudiantes({
 
 
 
-        setMensajeExito("Estudiante registrado correctamente.");
+        setMensajeExito("Estudiante registrado y matriculado en el año activo.");
 
       }
 
@@ -937,7 +939,13 @@ export default function ViewEstudiantes({
   return (
 
     <div className="flex-1 space-y-6 overflow-y-auto bg-[#f0f4f8] p-5 md:p-8">
-      {(rol === 'Administrador' || rol === 'Secretaria') && <details className="rounded-2xl border bg-white p-4"><summary className="cursor-pointer font-semibold text-emerald-800">Preparar matrículas y revisar continuidad</summary><ViewAniosEscolares soloPreparacion={rol === 'Secretaria'} /></details>}
+      {(rolSesion === 'Administrador' || rolSesion === 'Directora' || rolSesion === 'Secretaria') && (
+        <details className="rounded-2xl border bg-white p-4">
+          <summary className="cursor-pointer font-semibold text-emerald-800">Preparar matrículas y revisar continuidad</summary>
+          <RegularizarMatriculas2026 />
+          <ViewAniosEscolares soloPreparacion={rolSesion !== 'Administrador'} />
+        </details>
+      )}
 
 
 

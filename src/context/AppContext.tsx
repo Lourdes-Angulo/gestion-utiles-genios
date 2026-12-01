@@ -16,6 +16,7 @@ import { operarAnio } from '../lib/aniosEscolares';
 import { ConsultaAnualProvider } from './ConsultaAnualContext';
 interface AppContextType {
   rolSesion: RolSIGUE | null;
+  idSesion: string | null;
   cliente: SupabaseClient;
   aniosEscolares: AnioEscolar[];
   matriculas: Matricula[];
@@ -505,7 +506,7 @@ export const AppProvider = ({ children, cliente, habilitado = false, idUsuario, 
       codigo: nuevoCodigo
 
     };
-    // Guarda el estudiante en Supabase (ya NO se crea recepción automática)
+    // Supabase guarda el alta y la matrícula activa en la misma transacción.
 
     const { error } = await supabase.from("estudiantes").insert(nuevoEst);
 
@@ -516,6 +517,7 @@ export const AppProvider = ({ children, cliente, habilitado = false, idUsuario, 
     }
 
     setEstudiantes(prev => [...prev, nuevoEst]);
+    setRevision(v => v + 1);
 
   };
   const editarEstudiante = async (est: Estudiante) => {
@@ -882,6 +884,7 @@ export const AppProvider = ({ children, cliente, habilitado = false, idUsuario, 
         usuarios,
 
         rolSesion: habilitado ? rolUsuario ?? null : null,
+        idSesion: habilitado ? idUsuario ?? null : null,
         usuarioActivo,
 
         cambiarUsuarioActivo,
