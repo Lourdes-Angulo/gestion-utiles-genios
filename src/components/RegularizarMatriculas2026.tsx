@@ -8,14 +8,20 @@ type Operacion = Revision & { modo: 'regularizar_2026'; confirmado: true; operac
 type Resultado = { creadas: number; omitidas: number; errores: { estudiante_id: string; mensaje: string }[] };
 
 export default function RegularizarMatriculas2026() {
-  const { cliente, rolSesion, idSesion, estudiantes, recargarDatos } = useApp();
+  const { cliente, rolSesion, idSesion, aniosEscolares, estudiantes, recargarDatos } = useApp();
   const { modo } = useConsultaAnual();
   const [ocupado, setOcupado] = useState(false);
   const [mensaje, setMensaje] = useState('');
   const [error, setError] = useState('');
   const [resultado, setResultado] = useState<Resultado | null>(null);
   const enCurso = useRef(false);
-  if (!idSesion || modo === 'demo' || (rolSesion !== 'Administrador' && rolSesion !== 'Directora')) return null;
+  if (modo === 'demo' || (rolSesion !== null && rolSesion !== 'Administrador' && rolSesion !== 'Directora')) return null;
+  if (!idSesion || !rolSesion) {
+    return <p role="alert" className="my-4 text-sm text-rose-700">
+      No se pudo verificar el perfil institucional de la sesión para regularizar matrículas. Vuelve a iniciar sesión.
+    </p>;
+  }
+  if (!aniosEscolares.some(anio => anio.anio === 2026 && anio.estado === 'Activo')) return null;
 
   async function regularizar() {
     if (enCurso.current) return;
