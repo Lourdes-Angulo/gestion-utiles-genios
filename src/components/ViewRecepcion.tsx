@@ -3,6 +3,7 @@ import React, { useState, useEffect } from "react";
 import { useApp } from "../context/AppContext";
 import { useConsultaAnual } from "../context/ConsultaAnualContext";
 import { useRolInstitucional } from "../lib/useRolInstitucional";
+import SelectorEstudiante from "./SelectorEstudiante";
 
 import type { Estudiante, Recepcion } from "../types";
 
@@ -174,6 +175,12 @@ export default function ViewRecepcion({
   const estudiantesConRecepcion = new Set(recepciones.map(r => r.estudianteId));
   const estudiantesDisponibles = (consultaActiva?.estudiantes ?? [])
     .filter(est => !estudiantesConRecepcion.has(est.id));
+  const fichasPorId = new Map(todosEstudiantes.map(est => [est.id, est]));
+  const opcionesEstudiantes = estudiantesDisponibles.map(est => ({
+    ...est,
+    codigo: fichasPorId.get(est.id)?.codigo,
+    dni: fichasPorId.get(est.id)?.dni,
+  }));
   const mensajeConsulta = errorPeriodos
     || (!anioRecepcion ? "Se requiere un año escolar activo para crear una recepción."
       : !consultaActiva ? "Consultando estudiantes…"
@@ -1484,7 +1491,7 @@ export default function ViewRecepcion({
 
         <div className="fixed inset-0 bg-slate-900/40 backdrop-blur-xs flex items-center justify-center z-50 p-4">
 
-          <div className="bg-white rounded-3xl shadow-2xl border border-slate-150 max-w-lg w-full overflow-hidden flex flex-col max-h-[90vh] animate-scale-up">
+          <div className="bg-white rounded-3xl shadow-2xl border border-slate-150 max-w-lg w-full overflow-hidden flex flex-col max-h-[90dvh] animate-scale-up">
 
             <div className="p-6 bg-slate-50 border-b border-slate-150 flex items-center justify-between shrink-0">
 
@@ -1520,35 +1527,11 @@ export default function ViewRecepcion({
 
               <div className="space-y-1.5">
 
-                <label className="block text-slate-500 uppercase tracking-wide">Seleccionar Estudiante</label>
-
-                <select
-
-                  value={estudiantesDisponibles.some(est => est.id === nuevoRecepEstudianteId) ? nuevoRecepEstudianteId : ""}
-                  disabled={!estudiantesDisponibles.length}
-
-                  onChange={(e) => handleSelectEstudianteNuevaRecepcion(e.target.value)}
-
-                  className="w-full p-3 bg-slate-50 border border-slate-200 rounded-xl font-semibold text-slate-700 focus:outline-none focus:border-emerald-500 focus:bg-white"
-
-                >
-
-                  <option value="">-- Seleccionar Alumno --</option>
-
-                  {estudiantesDisponibles
-                    .map(est => (
-
-                      <option key={est.id} value={est.id}>
-
-                        {est.apellidos}, {est.nombres} ({est.grado})
-
-                      </option>
-
-                    ))
-
-                  }
-
-                </select>
+                <SelectorEstudiante
+                  estudiantes={opcionesEstudiantes}
+                  value={nuevoRecepEstudianteId}
+                  onChange={handleSelectEstudianteNuevaRecepcion}
+                />
                 {mensajeConsulta && <p role={errorPeriodos || consultaActiva?.error ? "alert" : "status"}>{mensajeConsulta}</p>}
 
               </div>
