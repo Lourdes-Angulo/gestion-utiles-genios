@@ -106,41 +106,58 @@ export default function ViewRecepcion({
     let vigente = true;
     setConsultaEstudiantes(null);
     async function cargarEstudiantes(anioId: string) {
+      // Consultar las matrículas y las fichas por separado evita que un JOIN
+      // embebido de PostgREST o las políticas RLS de estudiantes vacíen
+      // silenciosamente todo el selector.
       const porId = new Map<string, EstudianteRecepcion>();
-      let fichasRestringidas = false;
+      const inscripciones: { id: string; estudiante_id: string; nivel: EstudianteRecepcion["nivel"]; grado: string }[] = [];
       const tamanoPagina = 500;
       try {
         let ultimaMatricula: string | null = null;
         while (vigente) {
           const consulta = cliente.from("matriculas")
-            .select("id,nivel,grado,estudiantes(id,nombres,apellidos,apoderadoId,apoderadoNombre,estado)")
+            .select("id,estudiante_id,nivel,grado")
             .eq("anio_id", anioId);
           if (ultimaMatricula) consulta.gt("id", ultimaMatricula);
-          const { data, error } = await consulta
-            .order("id")
-            .limit(tamanoPagina)
-            .returns<{
-              id: string;
-              nivel: EstudianteRecepcion["nivel"];
-              grado: string;
-              estudiantes: Omit<EstudianteRecepcion, "nivel" | "grado"> | null;
-            }[]>();
-          if (error) throw error;
-          if (!data.length) break;
-          for (const { nivel, grado, estudiantes: estudiante } of data) {
-            if (!estudiante) fichasRestringidas = true;
-            else if (estudiante.estado === "Activo") {
-              porId.set(estudiante.id, { ...estudiante, nivel, grado });
-            }
-          }
+          const { data, error } = await consulta.order("id").limit(tamanoPagina);
+          if (error) throw new Error(`No se pudieron leer las matrículas: ${error.message}`);
+          if (!data?.length) break;
+          inscripciones.push(...data);
           ultimaMatricula = data[data.length - 1].id;
+          if (data.length < tamanoPagina) break;
+        }
+
+        const ids = [...new Set(inscripciones.map(m => m.estudiante_id))];
+        const fichas = new Map<string, Omit<EstudianteRecepcion, "nivel" | "grado">>();
+        // PostgREST puede limitar el tamaño de las consultas; usar lotes pequeños.
+        for (let i = 0; i < ids.length && vigente; i += 100) {
+          const { data, error } = await cliente.from("estudiantes")
+            .select("id,nombres,apellidos,apoderadoId,apoderadoNombre,estado")
+            .in("id", ids.slice(i, i + 100));
+          if (error) throw new Error(`No se pudieron leer las fichas: ${error.message}`);
+          for (const ficha of data ?? []) fichas.set(ficha.id, ficha as Omit<EstudianteRecepcion, "nivel" | "grado">);
+        }
+
+        let fichasRestringidas = false;
+        for (const matricula of inscripciones) {
+          const estudiante = fichas.get(matricula.estudiante_id);
+          if (!estudiante) fichasRestringidas = true;
+          else if (estudiante.estado === "Activo") {
+            porId.set(estudiante.id, { ...estudiante, nivel: matricula.nivel, grado: matricula.grado });
+          }
         }
         if (vigente) setConsultaEstudiantes({
           anioId,
           estudiantes: [...porId.values()].sort((a, b) =>
             a.apellidos.localeCompare(b.apellidos, "es") || a.nombres.localeCompare(b.nombres, "es")
           ),
-          error: fichasRestringidas ? "No se pudieron consultar todas las fichas de las matrículas autorizadas." : "",
+          error: !inscripciones.length
+            ? "No hay matrículas visibles en el año escolar seleccionado. Comprueba que los estudiantes estén matriculados en el año activo y que las políticas RLS permitan leerlas."
+            : fichasRestringidas
+            ? "Hay matrículas cuyos estudiantes no pueden consultarse. Revisa las políticas RLS de estudiantes."
+            : !porId.size
+            ? "Las matrículas visibles no tienen estudiantes activos. Revisa el estado de sus fichas."
+            : "",
         });
       } catch (error) {
         console.error("Error consultando estudiantes para recepción:", error);
@@ -151,7 +168,7 @@ export default function ViewRecepcion({
     }
     void cargarEstudiantes(anioRecepcion);
     return () => { vigente = false; };
-  }, [cliente, anioRecepcion, errorPeriodos, mostrarModalNuevaRecepcion]);
+  }, [cliente, anioRecepcion, errorPeriodos, mostrarModalNuevaRecepcion, matriculas]);
 
   const consultaActiva = consultaEstudiantes?.anioId === anioRecepcion && !errorPeriodos ? consultaEstudiantes : null;
   const estudiantesConRecepcion = new Set(recepciones.map(r => r.estudianteId));
@@ -160,7 +177,7 @@ export default function ViewRecepcion({
   const mensajeConsulta = errorPeriodos
     || (!anioRecepcion ? "Se requiere un año escolar activo para crear una recepción."
       : !consultaActiva ? "Consultando estudiantes…"
-      : consultaActiva.error || (!estudiantesDisponibles.length ? "No hay estudiantes autorizados disponibles para una nueva recepción en este año escolar." : ""));
+      : consultaActiva.error || (!estudiantesDisponibles.length ? "Los estudiantes autorizados ya tienen una recepción de este año escolar, o no quedan estudiantes disponibles. Revisa las recepciones existentes." : ""));
   const listaParaRecepcion = (student: EstudianteRecepcion) => listas.find(l =>
     l.grado === student.grado && l.nivel === student.nivel && String(l.anioEscolar) === String(seleccionado?.anio)
   );

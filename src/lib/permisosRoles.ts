@@ -23,7 +23,7 @@ export const ACCESOS: Record<RolSIGUE, readonly string[]> = {
     "mi_perfil", "verificar_correo"
   ],
 
-  Directora: ["inicio", "utiles", "mi_perfil", "verificar_correo"],
+  Directora: ["inicio", "estudiantes", "utiles", "mi_perfil", "verificar_correo"],
 
   Profesora: [
     "inicio", "listas", "recepcion",

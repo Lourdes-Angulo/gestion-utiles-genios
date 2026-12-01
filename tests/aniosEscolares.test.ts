@@ -45,7 +45,11 @@ async function prepararBase() {
     grant select,insert,update,delete on all tables in schema public to authenticated;
   `);
   const migraciones = (await readdir(new URL('../supabase/migrations/', import.meta.url)))
-    .filter(f => f.startsWith('20261113') || f === '20261129_01_alcance_recepcion_anual.sql').sort();
+    .filter(f => f.startsWith('20261113') || [
+      '20261114_06_bloqueo_edicion_anual.sql',
+      '20261129_01_alcance_recepcion_anual.sql',
+      '20261201_01_regularizar_matriculas.sql',
+    ].includes(f)).sort();
   for (const archivo of migraciones) await db.exec(await readFile(new URL(`../supabase/migrations/${archivo}`, import.meta.url), 'utf8'));
   return db;
 }
@@ -73,6 +77,52 @@ test('Sugerencias individuales de todos los grados y evaluación física', () =>
   assert.equal(sugerirPromocion('Primaria','3 años'), null);
   assert.equal(validarEvaluacion(20,[15,3,0,2,0]), true);
   for (const cantidades of [[15,3,0,3,0],[-1,21,0,0,0],[1.5,18.5,0,0,0],[20,0,0,0]]) assert.equal(validarEvaluacion(20,cantidades), false);
+});
+
+test('Regularización 2026 auditada, segura al reintentar y alta atómica', async t => {
+  const db = await prepararBase();
+  t.after(() => db.close());
+  await identidad(db, adminSub);
+  const anio = (await operar(db, 'crear', { anio: 2026, fecha_inicio: '2026-03-01', fecha_fin: '2026-12-20' })).id!;
+  const futuro = (await operar(db, 'crear', { anio: 2027, fecha_inicio: '2027-03-01', fecha_fin: '2027-12-20' })).id!;
+  const alta = (id: string, grado: string) => db.query(
+    "insert into public.estudiantes (id, nivel, grado, estado) values ($1, 'Primaria', $2, 'Activo')", [id, grado],
+  );
+  await assert.rejects(alta('sin-anio', '2do Grado'), /activo y desbloqueado/);
+  await operar(db, 'matricular', { anio_id: anio, estudiante_id: 'e1', nivel: 'Inicial', grado: '3 años' });
+  await operar(db, 'activar', { anio_id: anio, confirmado: true });
+  await db.exec("update public.estudiantes set estado='Inactivo' where id='e9'; update public.estudiantes set grado='Inválido' where id='e8'");
+  const previa = () => escalar(db, 'select public.sigue_previsualizar_regularizacion_2026()');
+  const datos = { anio_id: anio, modo: 'regularizar_2026', confirmado: true, estudiantes: ['e1','e2','e5','e8','e9'] };
+  await identidad(db, secretariaSub);
+  await assert.rejects(previa(), /Administrador o Directora/);
+  await assert.rejects(operar(db, 'matricular', datos), /Administrador o Directora/);
+  await assert.rejects(alta('grado-invalido', 'Inválido'), /check constraint/);
+  assert.equal(await escalar(db, "select count(*)::int from public.estudiantes where id='grado-invalido'"), 0);
+  await alta('nuevo', '2do Grado');
+  assert.equal(await escalar(db, `select grado from public.matriculas where anio_id='${anio}' and estudiante_id='nuevo'`), '2do Grado');
+  await identidad(db, adminSub);
+  await db.query('select public.sigue_cambiar_bloqueo_anual($1,true)', [anio]);
+  await assert.rejects(operar(db, 'matricular', datos), /activo y desbloqueado/);
+  await assert.rejects(alta('bloqueado', '2do Grado'), /activo y desbloqueado/);
+  await db.query('select public.sigue_cambiar_bloqueo_anual($1,false)', [anio]);
+  await identidad(db, directoraSub);
+  assert.deepEqual(await previa(), { anio_id: anio, estudiantes: ['e2','e3','e4','e5','e6','e7','e8'] });
+  await assert.rejects(operar(db, 'matricular', { ...datos, anio_id: futuro }), /2026 debe estar activo/);
+  await assert.rejects(operar(db, 'matricular', { ...datos, confirmado: false }), /confirmación/);
+  const operacionId = crypto.randomUUID();
+  const resultado = await operar(db, 'matricular', datos, operacionId);
+  assert.match(JSON.stringify(resultado), /"creadas":2/);
+  assert.match(JSON.stringify(resultado), /"omitidas":2/);
+  assert.match(JSON.stringify(resultado), /"estudiante_id":"e8"/);
+  assert.deepEqual(await operar(db, 'matricular', datos, operacionId), resultado);
+  assert.equal(await escalar(db, `select grado from public.matriculas where anio_id='${anio}' and estudiante_id='e5'`), '6to Grado');
+  assert.equal(await escalar(db, `select count(*)::int from public.matriculas where anio_id='${futuro}'`), 0);
+  assert.equal(await escalar(db, 'select count(*)::int from public.recepciones'), 0);
+  assert.equal(await escalar(db, 'select count(*)::int from public.listas_utiles'), 1);
+  assert.equal(await escalar(db, 'select "stockActual" from public.utiles'), 20);
+  await db.exec('reset role');
+  assert.equal(await escalar(db, "select count(*)::int from public.eventos_anios where tabla='matriculas' and responsable='directora'"), 2);
 });
 
 test('Alcance de recepción en 2026 por nivel de Auxiliar y aula anual de Profesora', async t => {
@@ -127,7 +177,7 @@ test('Ciclo anual con PostgreSQL, RLS y transacciones', async t => {
   t.after(() => db.close());
   await identidad(db, adminSub);
   const origen = (await operar(db,'crear',{ anio:2026,fecha_inicio:'2026-03-01',fecha_fin:'2026-12-20' })).id!;
-  for (let n = 1; n <= 6; n++) await operar(db,'matricular',{ anio_id:origen,estudiante_id:`e${n}`,nivel:n === 5 ? 'Primaria' : 'Inicial',grado:n === 5 ? '6to Grado' : '3 años' });
+  for (let n = 1; n <= 6; n++) await operar(db,'matricular',{ anio_id:origen,estudiante_id:`e${n}`,nivel:n === 2 || n === 5 ? 'Primaria' : 'Inicial',grado:n === 5 ? '6to Grado' : n === 2 ? '2do Grado' : '3 años' });
   await operar(db,'activar',{ anio_id:origen,confirmado:true });
   let destino = '';
 
@@ -144,8 +194,10 @@ test('Ciclo anual con PostgreSQL, RLS y transacciones', async t => {
 
   await t.test('Secretaría registra decisiones individuales sin promover pendientes', async () => {
     await identidad(db, secretariaSub);
+    await assert.rejects(operar(db,'continuidad',{ anio_id:destino,origen_id:origen,estudiante_id:'e1',situacion:'Continúa en el mismo grado',nivel:'Inicial',grado:'3 años',observaciones:'Revisado' }),/segundo grado/);
+    await assert.rejects(operar(db,'continuidad',{ anio_id:destino,origen_id:origen,estudiante_id:'e2',situacion:'Continúa en el mismo grado',nivel:'Primaria',grado:'2do Grado' }),/sustento/);
     for (const [estudiante_id,situacion] of [['e1','Continúa y promociona'],['e2','Continúa en el mismo grado'],['e3','Se retira'],['e4','Se traslada'],['e5','Egresa'],['e6','Pendiente de revisión']]) {
-      await operar(db,'continuidad',{ anio_id:destino,origen_id:origen,estudiante_id,situacion,nivel:situacion.startsWith('Continúa') ? 'Inicial' : null,grado:situacion==='Continúa y promociona' ? '4 años' : situacion==='Continúa en el mismo grado' ? '3 años' : null,observaciones:'Revisado individualmente' });
+      await operar(db,'continuidad',{ anio_id:destino,origen_id:origen,estudiante_id,situacion,nivel:estudiante_id==='e2' ? 'Primaria' : estudiante_id==='e1' ? 'Inicial' : null,grado:estudiante_id==='e2' ? '2do Grado' : estudiante_id==='e1' ? '4 años' : null,observaciones:'Revisado individualmente' });
     }
     assert.equal(await escalar(db,`select count(*)::int from public.matriculas where anio_id='${destino}'`),0);
     for (const accion of ['crear','cerrar','activar','aprobar','evaluar','baja']) await assert.rejects(operar(db,accion,{ anio_id:origen }),/Requiere Administrador/);
@@ -156,7 +208,7 @@ test('Ciclo anual con PostgreSQL, RLS y transacciones', async t => {
     await operar(db,'aprobar',{ anio_id:destino,confirmado:true });
     await operar(db,'aprobar',{ anio_id:destino,confirmado:true });
     assert.equal(await escalar(db,`select count(*)::int from public.matriculas where anio_id='${destino}'`),2);
-    assert.equal(await escalar(db,`select grado from public.matriculas where anio_id='${destino}' and estudiante_id='e2'`),'3 años');
+    assert.equal(await escalar(db,`select grado from public.matriculas where anio_id='${destino}' and estudiante_id='e2'`),'2do Grado');
     assert.equal(await escalar(db,`select count(*)::int from public.matriculas where anio_id='${destino}' and estudiante_id in ('e3','e4','e5','e6')`),0);
   });
 

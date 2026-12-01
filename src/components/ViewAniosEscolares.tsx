@@ -16,7 +16,7 @@ type Detalle = { id: string; cierre_id: string; util_id: string; saldo_apertura:
 type Cierre = { id: string; anio_id: string; destino_id: string; creado_en: string; responsable: string; observaciones: string };
 
 function GestionRealAniosEscolares({ soloPreparacion = false }: { soloPreparacion?: boolean }) {
-  const { cliente, estudiantes, utiles, recargarDatos } = useApp();
+  const { cliente, estudiantes, utiles, recargarDatos, matriculas: matriculasCompartidas } = useApp();
   const [anios, setAnios] = useState<AnioEscolar[]>([]);
   const [matriculas, setMatriculas] = useState<Matricula[]>([]);
   const [decisiones, setDecisiones] = useState<Continuidad[]>([]);
@@ -78,7 +78,7 @@ function GestionRealAniosEscolares({ soloPreparacion = false }: { soloPreparacio
     });
   }, [cliente]);
 
-  useEffect(() => { let vigente = true; cargar().catch(e => { if (vigente) setError(e.message); }).finally(() => { if (vigente) setCargando(false); }); return () => { vigente = false; }; }, [cargar]);
+  useEffect(() => { let vigente = true; cargar().catch(e => { if (vigente) setError(e.message); }).finally(() => { if (vigente) setCargando(false); }); return () => { vigente = false; }; }, [cargar, matriculasCompartidas]);
 
   async function ejecutar(accion: string, datos: Record<string, unknown>) {
     setOcupado(true); setError(''); setMensaje('');
@@ -330,12 +330,14 @@ function DecisionEstudiante({ nombre, matricula, decision, aprobada, bloqueada, 
   const sugerencia = sugerirPromocion(matricula.nivel, matricula.grado);
   const [grado, setGrado] = useState(decision?.grado ?? sugerencia?.grado ?? matricula.grado);
   const continua = situacion === 'Continúa y promociona' || situacion === 'Continúa en el mismo grado';
+  const repeticion = situacion === 'Continúa en el mismo grado';
+  const permiteRepeticion = matricula.nivel === 'Primaria' && grados.indexOf(matricula.grado) >= grados.indexOf('2do Grado');
   return <form className="grid items-end gap-3 rounded-xl border p-4 lg:grid-cols-4" onSubmit={e => { e.preventDefault(); const datos = Object.fromEntries(new FormData(e.currentTarget)); const repeticion = situacion === 'Continúa en el mismo grado'; void guardar({ ...datos, situacion, nivel: continua ? (repeticion ? matricula.nivel : grados.indexOf(grado) < 3 ? 'Inicial' : 'Primaria') : null, grado: continua ? (repeticion ? matricula.grado : grado) : null }); }}>
     <div><p className="font-semibold">{nombre}</p><p className="text-sm text-slate-500">{matricula.nivel} · {matricula.grado}</p><p className="text-xs text-slate-500">Sugerencia {sugerencia?.egresa ? 'Egresa' : sugerencia?.grado ?? 'revisión manual'}</p>{decision && <p className="text-xs text-slate-500">{decision.responsable} · {new Date(decision.actualizado_en).toLocaleString('es-PE')}</p>}</div>
-    <label>Situación<select className={campo} value={situacion} disabled={bloqueada || aprobada} onChange={e => setSituacion(e.target.value as Situacion)}>{situaciones.map(s => <option key={s}>{s}</option>)}</select></label>
+    <label>Situación<select className={campo} value={situacion} disabled={bloqueada || aprobada} onChange={e => setSituacion(e.target.value as Situacion)}>{situaciones.map(s => <option key={s} value={s} disabled={s === 'Continúa en el mismo grado' && !permiteRepeticion}>{s === 'Continúa en el mismo grado' ? 'Repite el grado' : s}</option>)}</select></label>
     {continua && <label>Grado destino<select className={campo} value={situacion === 'Continúa en el mismo grado' ? matricula.grado : grado} disabled={bloqueada || aprobada || situacion === 'Continúa en el mismo grado'} onChange={e => setGrado(e.target.value)}>{grados.map(g => <option key={g}>{g}</option>)}</select></label>}
-    <label>Observaciones<input className={campo} name="observaciones" defaultValue={decision?.observaciones} disabled={bloqueada || aprobada} /></label>
-    {aprobada ? usuarioActivo.rol === 'Administrador' ? <button type="button" className={campo} disabled={bloqueada} onClick={() => { if (window.confirm('¿Reabrir la revisión y retirar su matrícula preparatoria?')) void reabrir(); }}>Revisar aprobación</button> : <p className="text-sm text-emerald-700">Matrícula aprobada</p> : <button className={boton} disabled={bloqueada}>Guardar decisión</button>}
+    <label>{repeticion ? 'Sustento según el acta de evaluación' : 'Observaciones'}<input className={campo} name="observaciones" required={repeticion} defaultValue={decision?.observaciones} disabled={bloqueada || aprobada} /></label>
+    {aprobada ? usuarioActivo.rol === 'Administrador' ? <button type="button" className={campo} disabled={bloqueada} onClick={() => { if (window.confirm('¿Reabrir la revisión y retirar su matrícula preparatoria?')) void reabrir(); }}>Revisar aprobación</button> : <p className="text-sm text-emerald-700">Matrícula aprobada</p> : <button className={boton} disabled={bloqueada || (repeticion && !permiteRepeticion)}>Guardar decisión</button>}
   </form>;
 }
 
@@ -378,7 +380,7 @@ export default function ViewAniosEscolares({ soloPreparacion = false }: { soloPr
   const { rolSesion } = useApp();
   const administrativo = !!rolSesion && puedeAbrir(rolSesion, 'anios_escolares');
 
-  if (!administrativo && !(soloPreparacion && rolSesion === 'Secretaria')) {
+  if (!administrativo && !(soloPreparacion && (rolSesion === 'Secretaria' || rolSesion === 'Directora'))) {
     return <p role="alert" className="p-8 text-rose-700">No tiene permisos para gestionar años escolares.</p>;
   }
 
