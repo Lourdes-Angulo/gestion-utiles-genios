@@ -1,4 +1,5 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useId, useState } from 'react';
+import { ChevronDown } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { useConsultaAnual } from '../context/ConsultaAnualContext';
 import type { Movimiento, Recepcion } from '../types';
@@ -6,7 +7,10 @@ import type { Matricula } from '../lib/aniosEscolares';
 
 type Saldo = { id: string; util_id: string; saldo_apertura: number; evaluacion: { contabilizado: number; bueno: number; deteriorado: number; vencido: number; inutilizable: number } };
 
-export default function ReporteAnual() {
+export type ConsultaEstudiantesDesplegable = { abierta: boolean; alternar: () => void };
+
+export default function ReporteAnual({ desplegable }: { desplegable?: ConsultaEstudiantesDesplegable }) {
+  const panelId = useId();
   const { cliente, aniosEscolares, estudiantes, utiles } = useApp();
   const { modo, seleccionado, seleccionar: setSeleccion } = useConsultaAnual();
   const seleccion = seleccionado?.id ?? '';
@@ -56,7 +60,7 @@ export default function ReporteAnual() {
     const url = URL.createObjectURL(new Blob(['\uFEFF', csv], { type: 'text/csv;charset=utf-8' }));
     const enlace = document.createElement('a'); enlace.href = url; enlace.download = `Matriculas-${anio?.anio}.csv`; enlace.click(); URL.revokeObjectURL(url);
   }
-  return <section className="space-y-4 rounded-2xl border bg-white p-5">
+  const contenido = <>
     <label className="font-semibold text-slate-800">Consulta por año escolar<select className="ml-3 rounded-xl border p-2 text-sm" value={seleccion} onChange={e => setSeleccion(e.target.value)}>{aniosEscolares.map(a => <option key={a.id} value={a.id}>{a.anio} · {a.estado}</option>)}</select></label>
     {error && <p role="alert" className="text-rose-700">{error}</p>}
     {cargando && <p>Cargando reporte anual…</p>}
@@ -67,5 +71,31 @@ export default function ReporteAnual() {
       <details><summary className="cursor-pointer font-semibold">Recepciones registradas · {datos.recepciones.length}</summary><ul className="mt-2 space-y-1 text-sm">{datos.recepciones.map(r => <li key={r.id}>{r.fechaRecepcion} · {r.estudianteNombre} · {r.estado} · {r.id}</li>)}</ul></details>
       <details><summary className="cursor-pointer font-semibold">Movimientos del período seleccionado · {datos.movimientos.length}</summary><ul className="mt-2 space-y-1 text-sm">{datos.movimientos.map(m => <li key={m.id}>{m.fecha} · {m.utilNombre} · {m.tipo} {m.cantidad} · {m.motivo} · {m.id}</li>)}</ul></details>
     </>}
+  </>;
+
+  if (!desplegable) return <section className="space-y-4 rounded-2xl border bg-white p-5">{contenido}</section>;
+
+  return <section className="rounded-2xl border border-slate-200 bg-white">
+    <h3>
+      <button
+        type="button"
+        aria-expanded={desplegable.abierta}
+        aria-controls={panelId}
+        onClick={desplegable.alternar}
+        className="flex w-full items-center justify-between gap-3 rounded-2xl px-5 py-4 text-left font-semibold text-emerald-800 transition-colors hover:bg-emerald-50 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-emerald-700"
+      >
+        Consulta de estudiantes por año escolar
+        <ChevronDown aria-hidden="true" size={20} className={`shrink-0 transition-transform duration-200 motion-reduce:transition-none ${desplegable.abierta ? 'rotate-180' : ''}`} />
+      </button>
+    </h3>
+    <div
+      id={panelId}
+      inert={!desplegable.abierta}
+      className={`grid transition-[grid-template-rows] duration-200 ease-in-out motion-reduce:transition-none ${desplegable.abierta ? 'grid-rows-[1fr]' : 'grid-rows-[0fr]'}`}
+    >
+      <div className="min-h-0 overflow-hidden">
+        <div className="space-y-4 px-5 pb-5 pt-2">{contenido}</div>
+      </div>
+    </div>
   </section>;
 }
