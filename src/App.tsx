@@ -50,6 +50,14 @@ function MainLayout({ onLogout, rol }: Props) {
   }, [rol, vistaSolicitada, claveVista]);
 
   const vistaActiva = puedeAbrir(rol, vistaSolicitada) ? vistaSolicitada : "inicio";
+  const [consultaEstudiantesAbierta, setConsultaEstudiantesAbierta] = useState(false);
+  useEffect(() => {
+    if (vistaActiva !== "reportes") setConsultaEstudiantesAbierta(false);
+  }, [vistaActiva]);
+  const consultaEstudiantes = {
+    abierta: consultaEstudiantesAbierta,
+    alternar: () => setConsultaEstudiantesAbierta(abierta => !abierta),
+  };
   const { modo, seleccionado, errorPeriodos } = useConsultaAnual();
   const consultaAnual = requiereConsultaAnual(vistaActiva, modo, seleccionado);
   const [vistasMontadas, setVistasMontadas] = useState<string[]>([]);
@@ -82,7 +90,7 @@ function MainLayout({ onLogout, rol }: Props) {
       case "movimientos": return <ViewMovimientos />;
       case "prediccion": return <ViewPrediccion />;
       case "alertas": return <ViewAlertas />;
-      case "reportes": return <ViewReportes />;
+      case "reportes": return <ViewReportes consultaEstudiantes={consultaEstudiantes} />;
       case "usuarios": return <ViewUsuarios />;
       case "auditoria": return <ViewAuditoria />;
       case "mi_perfil": return <ViewMiPerfil />;
@@ -102,7 +110,7 @@ function MainLayout({ onLogout, rol }: Props) {
           {vistasConFormulario.filter(vista => puedeAbrir(rol, vista)).map(vista => <div key={vista} hidden={vista !== vistaActiva || consultaAnual} style={{ display: vista !== vistaActiva || consultaAnual ? 'none' : undefined }} className="flex min-h-0 flex-1 flex-col overflow-hidden">
             {renderVista(vista)}
           </div>)}
-          {consultaAnual && <ConsultaPeriodo vista={vistaActiva} />}
+          {consultaAnual && <ConsultaPeriodo vista={vistaActiva} consultaEstudiantes={consultaEstudiantes} />}
         </main>
       </div>
     </div>

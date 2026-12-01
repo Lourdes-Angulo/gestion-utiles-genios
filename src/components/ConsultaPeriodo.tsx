@@ -1,11 +1,11 @@
 ﻿import { useConsultaAnual } from '../context/ConsultaAnualContext';
 import { ConsultaDemoPeriodo } from './DemoAniosEscolares';
-import ReporteAnual from './ReporteAnual';
+import ReporteAnual, { type ConsultaEstudiantesDesplegable } from './ReporteAnual';
 import RegularizarMatriculas2026 from './RegularizarMatriculas2026';
 import { useApp } from '../context/AppContext';
 import { useRolInstitucional } from '../lib/useRolInstitucional';
 
-export default function ConsultaPeriodo({ vista }: { vista: string }) {
+export default function ConsultaPeriodo({ vista, consultaEstudiantes }: { vista: string; consultaEstudiantes?: ConsultaEstudiantesDesplegable }) {
   const { modo, seleccionado, errorPeriodos } = useConsultaAnual();
   const { listas, utiles } = useApp();
   const { rol, nivelAsignado, aulaAsignada } = useRolInstitucional();
@@ -23,6 +23,6 @@ export default function ConsultaPeriodo({ vista }: { vista: string }) {
           {listasAutorizadas.map(l => <div key={l.id} className="rounded-xl border p-3 text-sm"><p className="font-semibold">{l.nivel} · {l.grado}</p>{l.items.map(i => <p key={i.utilId}>{utiles.find(u => u.id === i.utilId)?.nombre ?? i.utilId} · {i.cantidadRequerida}</p>)}</div>)}
           {!listasAutorizadas.length && <p>Sin listas autorizadas en este período.</p>}
         </section>
-      : <ReporteAnual key={seleccionado.id} />}
+      : <ReporteAnual key={seleccionado.id} desplegable={vista === 'reportes' ? consultaEstudiantes : undefined} />}
   </div>;
 }
