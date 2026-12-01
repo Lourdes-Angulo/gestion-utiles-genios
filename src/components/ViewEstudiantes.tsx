@@ -939,11 +939,11 @@ export default function ViewEstudiantes({
   return (
 
     <div className="flex-1 space-y-6 overflow-y-auto bg-[#f0f4f8] p-5 md:p-8">
-      {(rolSesion === 'Administrador' || rolSesion === 'Directora' || rolSesion === 'Secretaria') && (
+      {(rolSesion === null || rolSesion === 'Administrador' || rolSesion === 'Directora' || rolSesion === 'Secretaria') && (
         <details className="rounded-2xl border bg-white p-4">
           <summary className="cursor-pointer font-semibold text-emerald-800">Preparar matrículas y revisar continuidad</summary>
           <RegularizarMatriculas2026 />
-          <ViewAniosEscolares soloPreparacion={rolSesion !== 'Administrador'} />
+          {rolSesion && <ViewAniosEscolares soloPreparacion={rolSesion !== 'Administrador'} />}
         </details>
       )}
 

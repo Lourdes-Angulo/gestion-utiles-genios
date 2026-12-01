@@ -1,4 +1,4 @@
-import { createContext, useContext, useEffect, useState, type ReactNode } from 'react';
+import { createContext, useContext, useState, type ReactNode } from 'react';
 import type { AnioEscolar } from '../lib/aniosEscolares';
 import { iniciarDemo, type DemoEstado } from '../lib/demoAniosEscolares';
 import { cargarDemo, guardarModoConsulta } from '../lib/demoAniosStorage';
@@ -33,21 +33,11 @@ export function ConsultaAnualProvider({ children, anios, rol, errorPeriodos }: {
   const periodos = periodosParaConsulta(modoAutorizado, demo, anios);
   const seleccionado = resolverPeriodo(periodos, enDemo ? seleccionDemo : seleccionReal);
 
-  useEffect(() => {
-    if (!puedeDemo || demoCargado) return;
-    try {
-      const guardado = cargarDemo(window.localStorage);
-      setDemo(guardado.estado);
-      setAvisoDemo(guardado.aviso);
-      setModo(guardado.modo);
-    } catch { setAvisoDemo('Almacenamiento local no disponible. Los avances permanecen en memoria.'); }
-    setDemoCargado(true);
-  }, [puedeDemo, demoCargado]);
-
   function cambiarModo(valor: 'real' | 'demo') {
     if (valor === 'demo' && !puedeDemo) return;
     let estadoDemo = demo;
     if (valor === 'demo' && !demoCargado) {
+      // Recuperar el progreso ficticio sólo al entrar expresamente en demostración.
       try {
         const guardado = cargarDemo(window.localStorage);
         estadoDemo = guardado.estado;

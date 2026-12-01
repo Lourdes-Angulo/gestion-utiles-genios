@@ -1,7 +1,11 @@
 import assert from 'node:assert/strict';
 import { readFile, readdir } from 'node:fs/promises';
+import { createRequire } from 'node:module';
 import { test } from 'node:test';
 import { PGlite } from '@electric-sql/pglite';
+import { createElement, type ComponentType } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import ts from 'typescript';
 import { grados, sugerirPromocion, validarEvaluacion } from '../src/lib/aniosEscolares.ts';
 
 const adminSub = '00000000-0000-4000-8000-000000000001';
@@ -77,6 +81,63 @@ test('Sugerencias individuales de todos los grados y evaluación física', () =>
   assert.equal(sugerirPromocion('Primaria','3 años'), null);
   assert.equal(validarEvaluacion(20,[15,3,0,2,0]), true);
   for (const cantidades of [[15,3,0,3,0],[-1,21,0,0,0],[1.5,18.5,0,0,0],[20,0,0,0]]) assert.equal(validarEvaluacion(20,cantidades), false);
+});
+
+test('Estudiantes muestra el botón a un Administrador autenticado con 2026 activo', async () => {
+  const sesion = {
+    idSesion: 'perfil-admin',
+    rolSesion: 'Administrador',
+    aniosEscolares: [{ id: 'activo', anio: 2026, estado: 'Activo' }],
+    listas: [],
+    utiles: [],
+    cliente: { rpc: () => assert.fail('El renderizado no debe llamar a Supabase') },
+  };
+  const consulta = {
+    modo: null as 'real' | 'demo' | null,
+    seleccionado: { id: 'preparacion', anio: 2027, estado: 'En preparación' },
+  };
+  const require = createRequire(import.meta.url);
+  async function cargarVista<P extends object>(nombre: string, dependencias: Record<string, unknown>) {
+    const archivo = await readFile(new URL(`../src/components/${nombre}.tsx`, import.meta.url), 'utf8');
+    const { outputText } = ts.transpileModule(archivo, {
+      compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX, target: ts.ScriptTarget.ES2022 },
+    });
+    const exports = { default: undefined as unknown as ComponentType<P> };
+    new Function('exports', 'require', outputText)(exports, (id: string) =>
+      id in dependencias ? dependencias[id] : require(id));
+    return exports.default;
+  }
+  const contextos = {
+    '../context/AppContext': { useApp: () => sesion },
+    '../context/ConsultaAnualContext': { useConsultaAnual: () => consulta },
+  };
+  const boton = /<button[^>]*>Regularizar matrículas 2026<\/button>/;
+  const Regularizar = await cargarVista('RegularizarMatriculas2026', {
+    ...contextos,
+    '../lib/aniosEscolares': { operarAnio: () => assert.fail('El renderizado no debe crear matrículas') },
+  });
+  const ConsultaPeriodo = await cargarVista<{ vista: string }>('ConsultaPeriodo', {
+    ...contextos,
+    './DemoAniosEscolares': { ConsultaDemoPeriodo: () => null },
+    './ReporteAnual': { default: () => null },
+    './RegularizarMatriculas2026': { default: Regularizar },
+    '../lib/useRolInstitucional': { useRolInstitucional: () => ({ rol: sesion.rolSesion }) },
+  });
+
+  assert.match(renderToStaticMarkup(createElement(Regularizar)), boton);
+  consulta.modo = 'real';
+  assert.match(renderToStaticMarkup(createElement(ConsultaPeriodo, { vista: 'estudiantes' })), boton);
+  assert.doesNotMatch(renderToStaticMarkup(createElement(ConsultaPeriodo, { vista: 'reportes' })), boton);
+  consulta.modo = 'demo';
+  assert.doesNotMatch(renderToStaticMarkup(createElement(Regularizar)), boton);
+  assert.doesNotMatch(renderToStaticMarkup(createElement(ConsultaPeriodo, { vista: 'estudiantes' })), boton);
+  consulta.modo = 'real';
+  sesion.rolSesion = 'Secretaria';
+  assert.doesNotMatch(renderToStaticMarkup(createElement(Regularizar)), boton);
+  sesion.rolSesion = 'Administrador';
+  sesion.idSesion = '';
+  assert.match(renderToStaticMarkup(createElement(Regularizar)), /role="alert"[^>]*>No se pudo verificar el perfil institucional/);
+  assert.doesNotMatch(renderToStaticMarkup(createElement(Regularizar)), boton);
 });
 
 test('Regularización 2026 auditada, segura al reintentar y alta atómica', async t => {
