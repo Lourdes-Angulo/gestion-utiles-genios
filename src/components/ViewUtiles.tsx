@@ -3,6 +3,8 @@ import { useSupabaseClerk } from "../lib/useSupabaseClerk";
 import { supabase as supabaseAuth } from "../lib/supabaseClient";
 
 import { useApp } from "../context/AppContext";
+import { useConsultaAnual } from "../context/ConsultaAnualContext";
+import { alcanceMateriales, asociacionesMateriales, listasDelAlcance, materialesVisibles, type NivelMateriales } from "../lib/alcanceMateriales";
 import SelectorUnidadMedida from "./SelectorUnidadMedida";
 
 import { UtilEscolar } from "../types";
@@ -52,17 +54,26 @@ export default function ViewUtiles() {
   const {
 
     utiles,
+    listas,
+    asignacionesMateriales,
+    idSesion,
 
     registrarUtil,
 
     editarUtil,
 
-    desactivarUtil,
+    eliminarUtil,
 
     usuarioActivo,
     rolSesion: rol
 
   } = useApp();
+  const { seleccionado } = useConsultaAnual();
+  const [filtroNivel, setFiltroNivel] = useState<NivelMateriales | "">("");
+  const alcance = alcanceMateriales(rol, seleccionado, asignacionesMateriales, usuarioActivo.id === idSesion ? usuarioActivo : undefined);
+  const asociaciones = asociacionesMateriales(listasDelAlcance(listas, String(seleccionado?.anio ?? ""), rol, alcance, filtroNivel));
+  const utilesDelAlcance = materialesVisibles(utiles, asociaciones, alcance.global && !filtroNivel);
+  const soloLectura = !!seleccionado && seleccionado.estado !== "Activo";
 
 
 
@@ -95,6 +106,7 @@ export default function ViewUtiles() {
   const [guardandoUnidad, setGuardandoUnidad] = useState(false);
   const [ofrecerGuardarSinFoto, setOfrecerGuardarSinFoto] = useState(false);
   const [errorGuardado, setErrorGuardado] = useState("");
+  const [eliminandoId, setEliminandoId] = useState<string | null>(null);
 
   const [formUbicacion, setFormUbicacion] = useState("");
   const [formImagen, setFormImagen] = useState<string | null>(null);
@@ -149,9 +161,29 @@ export default function ViewUtiles() {
 
 
   const puedeCrearUnidad = rol === "Administrador" || rol === "Directora" || rol === "Secretaria";
-  const puedeGestionar = puedeCrearUnidad || rol === "Profesora";
+  const puedeGestionar = !soloLectura && (puedeCrearUnidad || (rol === "Profesora" && !!seleccionado));
   const esAdmin = rol === "Administrador";
   const puedeEditar = puedeGestionar;
+
+  async function confirmarEliminacion(util: UtilEscolar) {
+    if (!esAdmin || !idSesion || soloLectura || eliminandoId) return;
+    setErrorGuardado("");
+    setMensajeExito("");
+    if (util.stockActual !== 0) {
+      setErrorGuardado(`No puedes eliminar «${util.nombre}» mientras tenga stock.`);
+      return;
+    }
+    if (!window.confirm(`¿Eliminar definitivamente «${util.nombre}» del catálogo?`)) return;
+    setEliminandoId(util.id);
+    try {
+      await eliminarUtil(util.id);
+      setMensajeExito(`«${util.nombre}» se eliminó del catálogo.`);
+    } catch (error) {
+      setErrorGuardado(error instanceof Error ? error.message : "No se pudo eliminar el útil.");
+    } finally {
+      setEliminandoId(null);
+    }
+  }
 
 
 
@@ -269,7 +301,8 @@ export default function ViewUtiles() {
           imagen_url: imagenGuardada,
           estado: "Activo",
         });
-        setMensajeExito(omitirFoto ? "Útil registrado SIN subir la fotografía." : "Útil escolar registrado correctamente en Supabase.");
+        const mensaje = omitirFoto ? "Útil registrado sin fotografía." : "Útil escolar registrado correctamente.";
+        setMensajeExito(rol === "Profesora" ? `${mensaje} Puedes asociarlo desde Listas de útiles.` : mensaje);
       }
       setMostrarModalRegistro(false);
     } catch (error) {
@@ -280,7 +313,7 @@ export default function ViewUtiles() {
   };
 
   // Filters application
-  const utilesFiltrados = utiles.filter(ut => {
+  const utilesFiltrados = utilesDelAlcance.filter(ut => {
 
     const term = filtroBusqueda.toLowerCase();
 
@@ -316,14 +349,14 @@ export default function ViewUtiles() {
 
   return (
 
-    <div className="flex-1 overflow-y-auto p-8 space-y-6 bg-[#f0f4f8]">
+    <div className="flex-1 overflow-y-auto p-4 md:p-8 space-y-6 bg-[#f0f4f8]">
 
 
 
       {errorGuardado && <div role="alert" className="rounded-xl border border-red-200 bg-red-50 p-4 text-xs font-semibold text-red-700">{errorGuardado}</div>}
       {mensajeExito && (
 
-        <div className="bg-emerald-50 border border-emerald-200 text-emerald-800 p-4 rounded-xl flex items-center gap-3 shadow-xs animate-fade-in">
+        <div role="status" className="bg-emerald-50 border border-emerald-200 text-emerald-800 p-4 rounded-xl flex items-center gap-3 shadow-xs animate-fade-in">
 
           <Package className="w-5 h-5 text-emerald-600" />
 
@@ -337,6 +370,9 @@ export default function ViewUtiles() {
 
       {/* Control Panel */}
 
+      {seleccionado && <p className="text-sm font-semibold text-emerald-800">
+        Año escolar {seleccionado.anio}{soloLectura ? " · Solo lectura · Disponibilidad actual del catálogo" : ""}
+      </p>}
       <div className="glass-card p-5 flex flex-col md:flex-row md:items-center justify-between gap-4">
 
         <div className="relative flex-1 max-w-md">
@@ -362,6 +398,15 @@ export default function ViewUtiles() {
 
 
         <div className="flex flex-wrap items-center gap-3">
+
+          {alcance.global && <label className="flex items-center gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-semibold text-slate-600">
+            Nivel
+            <select value={filtroNivel} onChange={e => setFiltroNivel(e.target.value as NivelMateriales | "")} className="bg-transparent">
+              <option value="">Todos</option>
+              <option value="Inicial">Inicial</option>
+              <option value="Primaria">Primaria</option>
+            </select>
+          </label>}
 
           <div className="flex items-center gap-2 bg-slate-50 border border-slate-200 rounded-xl px-3 py-1.5">
 
@@ -470,6 +515,7 @@ export default function ViewUtiles() {
                     <p className="text-[11px] text-slate-500 truncate" title={`${ut.categoria} · ${ut.codigo}`}>
                       {ut.categoria} · {ut.codigo}
                     </p>
+                    {asociaciones.has(ut.id) && <p className="mt-2 text-xs text-emerald-800">{[...(asociaciones.get(ut.id) ?? [])].join(" / ")}</p>}
                     <p className="text-xs mt-3 text-slate-700">
                       <span className="font-bold">Mínimo para alertas:</span> {ut.stockMinimo} {ut.unidadMedida}(s)
                     </p>
@@ -482,7 +528,12 @@ export default function ViewUtiles() {
                   <div className="flex items-center gap-1 shrink-0">
                     <button type="button" onClick={() => handleVerDetalle(ut)} title="Ver detalles" aria-label={`Ver detalles de ${ut.nombre}`} className="p-1.5 text-slate-500 hover:text-emerald-700 hover:bg-emerald-50 rounded-lg"><Eye className="w-4 h-4" /></button>
                     {puedeEditar && <button type="button" onClick={() => handleAbrirEdicion(ut)} title="Editar" aria-label={`Editar ${ut.nombre}`} className="p-1.5 text-slate-500 hover:text-blue-700 hover:bg-blue-50 rounded-lg"><Edit2 className="w-4 h-4" /></button>}
-                    {puedeEditar && esAdmin && <button type="button" onClick={() => desactivarUtil(ut.id)} title={ut.estado === "Activo" ? "Desactivar" : "Activar"} aria-label={`${ut.estado === "Activo" ? "Desactivar" : "Activar"} ${ut.nombre}`} className="p-1.5 text-slate-500 hover:text-rose-700 hover:bg-rose-50 rounded-lg"><Trash2 className="w-4 h-4" /></button>}
+                    {puedeEditar && esAdmin && idSesion && <button type="button"
+                      onClick={() => void confirmarEliminacion(ut)} disabled={eliminandoId !== null}
+                      title="Eliminar" aria-label={`Eliminar ${ut.nombre}`} aria-busy={eliminandoId === ut.id}
+                      className="rounded-lg p-1.5 text-rose-600 hover:bg-rose-50 hover:text-rose-700 disabled:opacity-50">
+                      <Trash2 className="w-4 h-4" />
+                    </button>}
                   </div>
                 </div>
               </article>
@@ -490,7 +541,11 @@ export default function ViewUtiles() {
           })
         ) : (
           <div className="col-span-full bg-white p-8 rounded-2xl border border-slate-200 text-center text-slate-500 font-semibold">
-            No se encontraron útiles escolares en el catálogo con los filtros aplicados.
+          {!alcance.global && !alcance.asignado
+              ? "No tienes una asignación de nivel y aula para consultar materiales en este año escolar."
+              : !utilesDelAlcance.length && (!alcance.global || filtroNivel)
+                ? "No hay materiales asociados a las listas de este alcance para el año seleccionado."
+                : "No se encontraron útiles escolares en el catálogo con los filtros aplicados."}
           </div>
         )}
       </div>
@@ -498,7 +553,7 @@ export default function ViewUtiles() {
 
       {/* Modal: Registrar / Editar Útil */}
 
-      {mostrarModalRegistro && (
+      {mostrarModalRegistro && puedeGestionar && (
 
         <div className="fixed inset-0 bg-slate-900/40 backdrop-blur-xs flex items-center justify-center z-50 p-4">
 
@@ -704,7 +759,7 @@ export default function ViewUtiles() {
 
       {/* Modal: Ver Detalle del Útil */}
 
-      {mostrarModalDetalle && utilSeleccionado && (
+      {mostrarModalDetalle && utilSeleccionado && utilesDelAlcance.some(util => util.id === utilSeleccionado.id) && (
 
         <div className="fixed inset-0 bg-slate-900/40 backdrop-blur-xs flex items-center justify-center z-50 p-4">
 

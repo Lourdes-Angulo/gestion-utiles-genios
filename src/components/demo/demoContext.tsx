@@ -30,5 +30,8 @@ const demo={estudiantes,utiles,listas,recepciones,movimientos,predicciones:[] as
  configuracionColegio:{nombre:'I.E.P. Genios del Millennium (DEMO)',anioEscolar:'2026',direccion:'Dirección ficticia',telefono:'000000000',director:'Usuario de demostración'},actualizarConfiguracion:aviso};
 const Context=createContext(demo);
 export function DemoDataProvider({children}:{children:ReactNode}){return <Context.Provider value={demo}>{children}</Context.Provider>;}
-export function useApp(): ReturnType<typeof import('../../context/AppContext')['useApp']>{return useContext(Context) as unknown as ReturnType<typeof import('../../context/AppContext')['useApp']>;}
+type AppDemo = Omit<ReturnType<typeof import('../../context/AppContext')['useApp']>, 'eliminarUtil'> & {
+  desactivarUtil: (id: string) => void;
+};
+export function useApp(): AppDemo { return useContext(Context) as unknown as AppDemo; }
 export function useRolInstitucional(){return {rol:'Administrador' as string,nivelAsignado:null,aulaAsignada:null};}

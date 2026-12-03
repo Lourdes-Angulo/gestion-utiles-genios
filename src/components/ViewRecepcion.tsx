@@ -2,7 +2,10 @@ import React, { useState, useEffect } from "react";
 
 import { useApp } from "../context/AppContext";
 import { useConsultaAnual } from "../context/ConsultaAnualContext";
-import { useRolInstitucional } from "../lib/useRolInstitucional";
+import { useAlcanceRecepciones } from "../lib/useAlcanceRecepciones";
+import { permiteAlcance } from "../lib/alcanceMateriales";
+import { permiteRegistrarRecepcion } from "../lib/alcanceRecepciones";
+import FiltrosRecepciones from "./FiltrosRecepciones";
 import SelectorEstudiante from "./SelectorEstudiante";
 
 import type { Estudiante, Recepcion } from "../types";
@@ -12,8 +15,6 @@ import {
   CheckSquare,
 
   Search,
-
-  Filter,
 
   AlertCircle,
 
@@ -55,28 +56,31 @@ export default function ViewRecepcion({
     registrarNuevaRecepcion,
 
     usuarioActivo,
+    idSesion,
 
     configuracionColegio,
 
     estudiantes: todosEstudiantes,
     matriculas,
-    aniosEscolares,
 
     listas
 
   } = useApp();
-  const activo = aniosEscolares.find(a => a.estado === 'Activo');
-  const estudiantes = aniosEscolares.length ? todosEstudiantes.filter(e => matriculas.some(m => m.anio_id === activo?.id && m.estudiante_id === e.id)) : todosEstudiantes;
+  const datos = useAlcanceRecepciones();
+  const { rol, alcance, filas } = datos;
 
 
 
   const [filtroBusqueda, setFiltroBusqueda] = useState("");
 
-  const [filtroEstado, setFiltroEstado] = useState("");
-
-
-
-  const [recepcionSeleccionada, setRecepcionSeleccionada] = useState<Recepcion | null>(null);
+  const [seleccionGuardada, setRecepcionSeleccionada] = useState<Recepcion | null>(null);
+  const termino = filtroBusqueda.trim().toLowerCase();
+  const filasVisibles = filas.filter(f => (!estudianteSeleccionadoId || f.estudianteId === estudianteSeleccionadoId)
+    && [f.estudiante, f.grado, f.recepcion?.apoderadoNombre ?? ""].some(texto => texto.toLowerCase().includes(termino)));
+  const recepcionesFiltradas = filasVisibles.flatMap(f => f.recepcion ? [{ ...f.recepcion, nivel: f.nivel, grado: f.grado }] : []);
+  const pendientesSinRecepcion = filasVisibles.filter(f => !f.recepcion && f.estado === "Pendiente");
+  const recepcionSeleccionada = recepcionesFiltradas.find(r => r.id === seleccionGuardada?.id)
+    ?? (estudianteSeleccionadoId ? recepcionesFiltradas[0] : undefined);
 
   const [mostrarModalRegistrar, setMostrarModalRegistrar] = useState(false);
 
@@ -95,6 +99,10 @@ export default function ViewRecepcion({
   const [mostrarModalNuevaRecepcion, setMostrarModalNuevaRecepcion] = useState(false);
   const { seleccionado, errorPeriodos } = useConsultaAnual();
   const anioRecepcion = seleccionado?.estado === "Activo" ? seleccionado.id : null;
+  const perfilVigente = idSesion && usuarioActivo.id === idSesion ? usuarioActivo : undefined;
+  const puedeRegistrar = !!anioRecepcion && (
+    alcance.global || (alcance.asignado && permiteRegistrarRecepcion(rol, perfilVigente, alcance.nivel ?? "", alcance.grado ?? ""))
+  );
   const [consultaEstudiantes, setConsultaEstudiantes] = useState<{
     anioId: string;
     estudiantes: EstudianteRecepcion[];
@@ -174,7 +182,8 @@ export default function ViewRecepcion({
   const consultaActiva = consultaEstudiantes?.anioId === anioRecepcion && !errorPeriodos ? consultaEstudiantes : null;
   const estudiantesConRecepcion = new Set(recepciones.map(r => r.estudianteId));
   const estudiantesDisponibles = (consultaActiva?.estudiantes ?? [])
-    .filter(est => !estudiantesConRecepcion.has(est.id));
+    .filter(est => permiteAlcance(rol, alcance, est.nivel, est.grado) &&
+      permiteRegistrarRecepcion(rol, perfilVigente, est.nivel, est.grado) && !estudiantesConRecepcion.has(est.id));
   const fichasPorId = new Map(todosEstudiantes.map(est => [est.id, est]));
   const opcionesEstudiantes = estudiantesDisponibles.map(est => ({
     ...est,
@@ -358,11 +367,6 @@ export default function ViewRecepcion({
 
 
 
-  const { rol } = useRolInstitucional();
-  const puedeRegistrar = ["Administrador", "Secretaria", "Profesora", "Auxiliar"].includes(rol ?? "");
-
-
-
   const handleAbrirRegistro = (rc: Recepcion) => {
     if (!puedeRegistrar) return;
 
@@ -408,39 +412,14 @@ export default function ViewRecepcion({
     }
   };
 
-  // Mantiene el panel derecho sincronizado con los datos actualizados
-  useEffect(() => {
-
-    if (!recepcionSeleccionada) return;
-
-    const fresca = recepciones.find(r => r.id === recepcionSeleccionada.id);
-
-    if (fresca) setRecepcionSeleccionada(fresca);
-
-  }, [recepciones]);
-
-
-
-  // Seleccionar la hoja del estudiante que llegó desde la Ficha Oficial.
   const estudianteEnfocado = estudianteSeleccionadoId
-    ? estudiantes.find((est) => est.id === estudianteSeleccionadoId) ?? null
-    : null;
-
-  const recepcionesDelEnfocado = estudianteSeleccionadoId
-    ? recepciones.filter((rc) => rc.estudianteId === estudianteSeleccionadoId)
-    : [];
+    ? filas.find(f => f.estudianteId === estudianteSeleccionadoId) : undefined;
 
   useEffect(() => {
     if (!estudianteSeleccionadoId) return;
-    const ultima = [...recepciones]
-      .filter((rc) => rc.estudianteId === estudianteSeleccionadoId)
-      .sort((a, b) => b.fechaRecepcion.localeCompare(a.fechaRecepcion))[0] ?? null;
     setFiltroBusqueda("");
-    setFiltroEstado("");
-    setRecepcionSeleccionada((prev) =>
-      prev?.id === ultima?.id ? prev : ultima
-    );
-  }, [estudianteSeleccionadoId, recepciones]);
+    datos.setFiltros({ nivel: "", grado: "", estado: "" });
+  }, [estudianteSeleccionadoId, datos.setFiltros]);
 
   const handleCantidadChange = (utilId: string, val: number, max: number) => {
 
@@ -456,34 +435,9 @@ export default function ViewRecepcion({
 
 
 
-  const recepcionesFiltradas = recepciones.filter(rc => {
-    if (estudianteSeleccionadoId && rc.estudianteId !== estudianteSeleccionadoId) return false;
-
-    const term = filtroBusqueda.toLowerCase();
-
-    const cumpleBusqueda =
-
-      rc.estudianteNombre.toLowerCase().includes(term) ||
-
-      rc.apoderadoNombre.toLowerCase().includes(term) ||
-
-      rc.grado.toLowerCase().includes(term);
-
-
-
-    const cumpleEstado = filtroEstado === "" || rc.estado === filtroEstado;
-
-
-
-    return cumpleBusqueda && cumpleEstado;
-
-  });
-
-
-
   return (
 
-    <div className="flex-1 overflow-y-auto p-8 space-y-6 bg-[#f0f4f8]">
+    <div className="flex-1 overflow-y-auto p-4 md:p-8 space-y-6 bg-[#f0f4f8]">
 
 
 
@@ -492,11 +446,11 @@ export default function ViewRecepcion({
           <div>
             <p className="text-sm font-bold text-emerald-900">
               Recepción de {estudianteEnfocado
-                ? `${estudianteEnfocado.nombres} ${estudianteEnfocado.apellidos}`
+                ? estudianteEnfocado.estudiante
                 : "estudiante seleccionado"}
             </p>
             <p className="mt-1 text-xs text-emerald-700">
-              {recepcionesDelEnfocado.length > 0
+              {estudianteEnfocado?.recepcion
                 ? "Se muestra únicamente el historial y la hoja de recepción de este estudiante."
                 : "Este estudiante todavía no tiene una recepción registrada."}
             </p>
@@ -515,6 +469,11 @@ export default function ViewRecepcion({
       )}
 
       {/* Control Panel */}
+      <FiltrosRecepciones datos={datos} />
+      {anioRecepcion && alcance.asignado && perfilVigente && !puedeRegistrar &&
+        <p role="status" className="rounded-xl bg-amber-50 p-3 text-sm text-amber-900">
+          La asignación anual permite consultar estas recepciones. El registro requiere que coincida con tu perfil vigente.
+        </p>}
 
       <div className="glass-card p-5 flex flex-col md:flex-row md:items-center justify-between gap-4">
 
@@ -541,34 +500,6 @@ export default function ViewRecepcion({
 
 
         <div className="flex flex-wrap items-center gap-3">
-
-          <div className="flex items-center gap-2 bg-slate-50 border border-slate-200 rounded-xl px-3 py-1.5">
-
-            <Filter className="w-3.5 h-3.5 text-slate-400" />
-
-            <select
-
-              value={filtroEstado}
-
-              onChange={(e) => setFiltroEstado(e.target.value)}
-
-              className="text-xs font-semibold text-slate-600 bg-transparent border-none focus:ring-0 cursor-pointer p-0 pr-6"
-
-            >
-
-              <option value="">Cualquier estado</option>
-
-              <option value="Completo">Completo</option>
-
-              <option value="Incompleto">Incompleto</option>
-
-              <option value="Pendiente">Pendiente</option>
-
-            </select>
-
-          </div>
-
-
 
           {puedeRegistrar && (
 
@@ -619,6 +550,12 @@ export default function ViewRecepcion({
 
 
           <div className="space-y-3 max-h-[600px] overflow-y-auto pr-1">
+            {pendientesSinRecepcion.map(f => (
+              <div key={f.id} className="glass-card flex flex-wrap items-center justify-between gap-3 rounded-2xl p-4 text-xs">
+                <div><p className="font-bold text-slate-800">{f.estudiante}</p><p>{f.nivel} · {f.grado}</p></div>
+                <span className="rounded-lg bg-amber-50 px-2 py-1 font-semibold text-amber-800">Pendiente · Sin recepción</span>
+              </div>
+            ))}
 
             {recepcionesFiltradas.length > 0 ? (
 
@@ -738,7 +675,7 @@ export default function ViewRecepcion({
 
               })
 
-            ) : (
+            ) : pendientesSinRecepcion.length === 0 && datos.consultaRecepciones.lista && !datos.consultaRecepciones.error && (
 
               <div className="bg-white p-8 rounded-3xl border border-slate-150 text-center text-slate-400 font-bold">
 
@@ -958,12 +895,12 @@ export default function ViewRecepcion({
 
               {estudianteSeleccionadoId && estudianteEnfocado ? (
                 <div className="space-y-4">
-                  <p>No hay recepción registrada para {estudianteEnfocado.nombres} {estudianteEnfocado.apellidos}.</p>
-                  {puedeRegistrar && (
+                  <p>No hay una recepción visible para {estudianteEnfocado.estudiante} con los filtros actuales.</p>
+                  {puedeRegistrar && !estudianteEnfocado.recepcion && estudianteEnfocado.estado === "Pendiente" && (
                     <button
                       type="button"
                       onClick={() => {
-                        handleSelectEstudianteNuevaRecepcion(estudianteEnfocado.id);
+                        handleSelectEstudianteNuevaRecepcion(estudianteEnfocado.estudianteId);
                         setNuevoRecepObservaciones("");
                         setNuevoRecepEntregadoPor("");
                         setMostrarModalNuevaRecepcion(true);
@@ -992,7 +929,7 @@ export default function ViewRecepcion({
 
       {/* Modal: Registrar Entrega */}
 
-      {mostrarModalRegistrar && recepcionSeleccionada && (
+      {mostrarModalRegistrar && puedeRegistrar && recepcionSeleccionada && (
 
         <div className="fixed inset-0 bg-slate-900/40 backdrop-blur-xs flex items-center justify-center z-50 p-4">
 
@@ -1487,7 +1424,7 @@ export default function ViewRecepcion({
 
       {/* Modal: Nueva Recepción */}
 
-      {mostrarModalNuevaRecepcion && (
+      {mostrarModalNuevaRecepcion && puedeRegistrar && (
 
         <div className="fixed inset-0 bg-slate-900/40 backdrop-blur-xs flex items-center justify-center z-50 p-4">
 

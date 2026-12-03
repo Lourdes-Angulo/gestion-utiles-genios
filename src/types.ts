@@ -39,6 +39,8 @@ export interface UtilEscolar {
   stockNoApto?: number;
   stockMinimo: number;
   imagen_url?: string | null;
+  alta_docente_por?: string | null;
+  alta_docente_anio?: string | null;
   ubicación: string; // e.g. "Estante A-1", "Caja 3"
   estado: "Activo" | "Inactivo";
 }
@@ -57,6 +59,8 @@ export interface ListaUtil {
 
 export interface Recepcion {
   id: string;
+  anio_id?: string | null;
+  matricula_id?: string | null;
   estudianteId: string;
   estudianteNombre: string;
   apoderadoId: string;
@@ -91,6 +95,7 @@ export interface ControlStockItem {
 
 export interface Movimiento {
   id: string;
+  anio_id?: string | null;
   tipo: "Entrada" | "Salida";
   utilId: string;
   utilNombre: string;
@@ -139,4 +144,6 @@ export interface Usuario {
 
   // Identificador de la cuenta en Supabase Auth
   authUserId?: string;
+  nivel_asignado?: string | null;
+  aula_asignada?: string | null;
 }

@@ -10,6 +10,7 @@ import Login from "./components/Login";
 import ViewInicio from "./components/ViewInicio";
 import ViewInicioPersonal from "./components/ViewInicioPersonal";
 import ViewEstudiantes from "./components/ViewEstudiantes";
+import ViewEstudiantesAsignados from "./components/ViewEstudiantesAsignados";
 import ViewUtiles from "./components/ViewUtiles";
 import ViewListasUtiles from "./components/ViewListasUtiles";
 import ViewRecepcion from "./components/ViewRecepcion";
@@ -59,7 +60,9 @@ function MainLayout({ onLogout, rol }: Props) {
     alternar: () => setConsultaEstudiantesAbierta(abierta => !abierta),
   };
   const { modo, seleccionado, errorPeriodos } = useConsultaAnual();
-  const consultaAnual = requiereConsultaAnual(vistaActiva, modo, seleccionado);
+  const esPersonal = rol === "Profesora" || rol === "Auxiliar";
+  const consultaAnual = vistaActiva === "estudiantes" && esPersonal ? modo === "demo"
+    : requiereConsultaAnual(vistaActiva, modo, seleccionado);
   const [vistasMontadas, setVistasMontadas] = useState<string[]>([]);
   useEffect(() => {
     if (!consultaAnual) setVistasMontadas(anteriores => anteriores.includes(vistaActiva) ? anteriores : [...anteriores, vistaActiva]);
@@ -82,7 +85,9 @@ function MainLayout({ onLogout, rol }: Props) {
           ? <ViewInicioPersonal rol={rol} setVistaActiva={setVistaActiva} />
           : <ViewInicio setVistaActiva={setVistaActiva} />;
       case "anios_escolares": return <ViewAniosEscolares />;
-      case "estudiantes": return <ViewEstudiantes onVerLista={abrirRecepcionEstudiante} />;
+      case "estudiantes": return esPersonal
+        ? <ViewEstudiantesAsignados onVerLista={abrirRecepcionEstudiante} />
+        : <ViewEstudiantes onVerLista={abrirRecepcionEstudiante} />;
       case "utiles": return <ViewUtiles />;
       case "listas": return <ViewListasUtiles />;
       case "recepcion": return <ViewRecepcion estudianteSeleccionadoId={estudianteRecepcionId} onLimpiarSeleccion={() => setEstudianteRecepcionId(null)} />;

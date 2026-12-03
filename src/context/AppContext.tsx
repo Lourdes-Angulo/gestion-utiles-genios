@@ -9,6 +9,7 @@ import { Estudiante, UtilEscolar, ListaUtil, Recepcion, Movimiento, Prediccion, 
 import { supabase as supabaseOriginal } from "../lib/supabaseClient";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import type { RolSIGUE } from "../lib/permisosRoles";
+import type { AsignacionMateriales } from "../lib/alcanceMateriales";
 
 import { INITIAL_USERS } from "../data/mockData";
 import type { AnioEscolar, Matricula, EvaluacionStock } from '../lib/aniosEscolares';
@@ -20,6 +21,7 @@ interface AppContextType {
   cliente: SupabaseClient;
   aniosEscolares: AnioEscolar[];
   matriculas: Matricula[];
+  asignacionesMateriales: AsignacionMateriales[];
   recargarDatos: () => void;
 
   estudiantes: Estudiante[];
@@ -29,6 +31,9 @@ interface AppContextType {
   listas: ListaUtil[];
 
   recepciones: Recepcion[];
+  recepcionesAnuales: Recepcion[];
+  movimientosAnuales: Movimiento[];
+  consultaRecepciones: { lista: boolean; error: string };
 
   movimientos: Movimiento[];
 
@@ -52,7 +57,7 @@ interface AppContextType {
 
   editarUtil: (util: UtilEscolar) => Promise<void>;
 
-  desactivarUtil: (id: string) => void;
+  eliminarUtil: (id: string) => Promise<void>;
   guardarListaUtil: (lista: ListaUtil) => Promise<void>;
 
   eliminarListaUtil: (id: string) => void;
@@ -90,6 +95,7 @@ export const AppProvider = ({ children, cliente, habilitado = false, idUsuario, 
   const [aniosEscolares, setAniosEscolares] = useState<AnioEscolar[]>([]);
   const [errorPeriodos, setErrorPeriodos] = useState('');
   const [matriculas, setMatriculas] = useState<Matricula[]>([]);
+  const [asignacionesMateriales, setAsignacionesMateriales] = useState<AsignacionMateriales[]>([]);
 
   const [estudiantes, setEstudiantes] = useState<Estudiante[]>([]);
 
@@ -97,9 +103,17 @@ export const AppProvider = ({ children, cliente, habilitado = false, idUsuario, 
 
   const [listas, setListas] = useState<ListaUtil[]>([]);
 
-  const [recepciones, setRecepciones] = useState<Recepcion[]>([]);
+  const [recepcionesAnuales, setRecepciones] = useState<Recepcion[]>([]);
+  const [consultaRecepciones, setConsultaRecepciones] = useState({ lista: false, error: "" });
 
-  const [movimientos, setMovimientos] = useState<Movimiento[]>([]);
+  const [movimientosAnuales, setMovimientos] = useState<Movimiento[]>([]);
+  const periodoActivoId = aniosEscolares.find(a => a.estado === "Activo")?.id;
+  const recepciones = React.useMemo(() => aniosEscolares.length
+    ? recepcionesAnuales.filter(r => r.anio_id === periodoActivoId) : recepcionesAnuales,
+    [aniosEscolares.length, periodoActivoId, recepcionesAnuales]);
+  const movimientos = React.useMemo(() => aniosEscolares.length
+    ? movimientosAnuales.filter(m => m.anio_id === periodoActivoId) : movimientosAnuales,
+    [aniosEscolares.length, periodoActivoId, movimientosAnuales]);
 
   const [predicciones, setPredicciones] = useState<Prediccion[]>([]);
 
@@ -164,10 +178,12 @@ export const AppProvider = ({ children, cliente, habilitado = false, idUsuario, 
     if (!habilitado) {
     setAniosEscolares([]);
     setMatriculas([]);
+    setAsignacionesMateriales([]);
     setEstudiantes([]);
     setUsuarios([]);
     setListas([]);
     setRecepciones([]);
+    setConsultaRecepciones({ lista: false, error: "" });
     setUtiles([]);
     setMovimientos([]);
     setAlertas([]);
@@ -175,6 +191,19 @@ export const AppProvider = ({ children, cliente, habilitado = false, idUsuario, 
     return;
     }
     let vigente = true;
+    async function leerFilas(tabla: string, porFecha = false) {
+      const filas = [];
+      const tamano = 250;
+      for (let inicio = 0; vigente; inicio += tamano) {
+        const consulta = supabase.from(tabla).select("*");
+        if (porFecha) consulta.order("fecha", { ascending: false });
+        const { data, error } = await consulta.order("id").range(inicio, inicio + tamano - 1);
+        if (error) return { data: null, error };
+        filas.push(...data);
+        if (data.length < tamano) break;
+      }
+      return { data: filas, error: null };
+    }
     const cargarDatos = async () => {
       const { data: periodos, error: errorPeriodos } = await supabase.from('anios_escolares').select('*').order('anio', { ascending: false });
       if (!vigente) return;
@@ -185,13 +214,20 @@ export const AppProvider = ({ children, cliente, habilitado = false, idUsuario, 
         : '');
       if (errorPeriodos) setAniosEscolares([]);
       if (errorPeriodos && !['42P01','PGRST205'].includes(errorPeriodos.code)) {
+        setConsultaRecepciones({ lista: true, error: errorPeriodos.message });
         console.error('No se pudieron validar los períodos escolares:', errorPeriodos.message);
         return;
       }
       const activo = (periodos as AnioEscolar[] | null)?.find(a => a.estado === 'Activo');
-      const { data: inscripciones } = errorPeriodos ? { data: null } : await supabase.from('matriculas').select('*');
+      const { data: inscripciones, error: errorMatriculas } = errorPeriodos
+        ? { data: null, error: errorPeriodos } : await leerFilas('matriculas');
       const { data: evaluacionesStock } = activo ? await supabase.from('evaluaciones_stock').select('*').eq('anio_id', activo.id) : { data: null };
+      const { data: asignaciones, error: errorAsignaciones } = idUsuario && (rolUsuario === 'Profesora' || rolUsuario === 'Auxiliar')
+        ? await supabase.from('asignaciones_personal_anuales').select('anio_id,nivel,grado').eq('usuario_id', idUsuario)
+        : { data: [], error: null };
       if (!vigente) return;
+      if (errorAsignaciones) console.error('No se pudieron consultar las asignaciones anuales:', errorAsignaciones.message);
+      setAsignacionesMateriales((asignaciones ?? []) as AsignacionMateriales[]);
       setAniosEscolares((periodos ?? []) as AnioEscolar[]);
       setMatriculas((inscripciones ?? []) as Matricula[]);
       if (!errorPeriodos && periodos?.length) setConfiguracionColegio(prev => ({ ...prev, anioEscolar: activo ? String(activo.anio) : '' }));
@@ -243,7 +279,7 @@ export const AppProvider = ({ children, cliente, habilitado = false, idUsuario, 
       }
       // Listas de útiles
 
-      const { data: listasData, error: listasError } = await supabase.from("listas_utiles").select("*").order("id");
+      const { data: listasData, error: listasError } = await leerFilas("listas_utiles");
       if (!vigente) return;
 
       if (listasError) {
@@ -257,7 +293,7 @@ export const AppProvider = ({ children, cliente, habilitado = false, idUsuario, 
       }
       // Movimientos (ordenados por fecha, más reciente primero)
 
-      const { data: movimientosData, error: movimientosError } = await supabase.from("movimientos").select("*").order("fecha", { ascending: false });
+      const { data: movimientosData, error: movimientosError } = await leerFilas("movimientos", true);
       if (!vigente) return;
 
       if (movimientosError) {
@@ -266,7 +302,7 @@ export const AppProvider = ({ children, cliente, habilitado = false, idUsuario, 
 
       } else if (movimientosData) {
 
-        setMovimientos((periodos?.length ? movimientosData.filter(m => m.anio_id === activo?.id) : movimientosData) as Movimiento[]);
+        setMovimientos(movimientosData as Movimiento[]);
 
       }
       // Alertas
@@ -285,7 +321,7 @@ export const AppProvider = ({ children, cliente, habilitado = false, idUsuario, 
       }
       // Recepciones
 
-      const { data: recepcionesData, error: recepcionesError } = await supabase.from("recepciones").select("*").order("id");
+      const { data: recepcionesData, error: recepcionesError } = await leerFilas("recepciones");
       if (!vigente) return;
 
       if (recepcionesError) {
@@ -294,11 +330,12 @@ export const AppProvider = ({ children, cliente, habilitado = false, idUsuario, 
 
       } else if (recepcionesData) {
 
-        setRecepciones((periodos?.length ? recepcionesData.filter(r => r.anio_id === activo?.id) : recepcionesData) as Recepcion[]);
+        setRecepciones(recepcionesData as Recepcion[]);
 
       }
       // Todos los datos cargados: habilita el recálculo automático de alertas
 
+      setConsultaRecepciones({ lista: true, error: (errorMatriculas ?? listasError ?? recepcionesError)?.message ?? "" });
       setDatosListos(true);
 
     };
@@ -573,12 +610,23 @@ export const AppProvider = ({ children, cliente, habilitado = false, idUsuario, 
     };
     // Guarda el nuevo útil en Supabase
 
-    const { data: utilCreado, error } = await supabase.from("utiles").insert(nuevoUtil).select("*").single();
+    const insercion = supabase.from("utiles").insert(nuevoUtil);
+    // La política de lectura comprueba la autoría en la fila ya guardada.
+    if (rolUsuario === "Profesora") {
+      const { error } = await insercion;
+      if (error) throw new Error("No se pudo guardar el útil en la base de datos: " + error.message);
+    }
+    const { data: utilCreado, error } = rolUsuario === "Profesora"
+      ? await supabase.from("utiles").select("*").eq("id", nuevoId).single()
+      : await insercion.select("*").single();
 
     if (error) {
 
       console.error("Error registrando útil:", error.message);
 
+      if (rolUsuario === "Profesora") {
+        throw new Error("El útil se guardó, pero no se pudo cargar para asociarlo a tu lista: " + error.message);
+      }
       throw new Error("No se pudo guardar el útil en la base de datos: " + error.message);
 
     }
@@ -633,28 +681,23 @@ export const AppProvider = ({ children, cliente, habilitado = false, idUsuario, 
     if (!utilActualizado) throw new Error("La actualización no afectó ningún útil. Comprueba los permisos.");
     setUtiles(prev => prev.map(u => u.id === util.id ? (utilActualizado as UtilEscolar) : u));
   };
-  const desactivarUtil = async (id: string) => {
-
-    const target = utiles.find(u => u.id === id);
-
-    if (!target) return;
-
-    const nuevoEstado = target.estado === "Activo" ? "Inactivo" : "Activo";
-    // Actualiza el estado en Supabase
-
-    const { error } = await supabase.from("utiles").update({ estado: nuevoEstado }).eq("id", id);
-
-    if (error) {
-
-      console.error("Error cambiando estado del útil:", error.message);
-
-      alert("No se pudo cambiar el estado del útil: " + error.message);
-
-      return;
-
+  const eliminarUtil = async (id: string) => {
+    if (!habilitado || !idUsuario || rolUsuario !== "Administrador") {
+      throw new Error("Solo un Administrador autenticado puede eliminar útiles.");
     }
-    setUtiles(prev => prev.map(u => u.id === id ? { ...u, estado: nuevoEstado } : u));
-
+    const { data, error } = await supabase.rpc("sigue_eliminar_util", { p_util_id: id });
+    if (error) {
+      if (error.code === "PGRST202" || error.code === "42883") {
+        throw new Error("La eliminación segura aún no está instalada en Supabase.");
+      }
+      if (error.code === "23503") throw new Error("El útil está vinculado a otro registro y no se puede eliminar.");
+      if (error.code === "42501") throw new Error("Tu sesión no tiene permiso para eliminar este útil.");
+      throw new Error("No se pudo eliminar el útil. " + error.message);
+    }
+    if (data !== id) throw new Error("Supabase no confirmó la eliminación del útil.");
+    setUtiles(prev => prev.filter(util => util.id !== id));
+    setPredicciones(prev => prev.filter(prediccion => prediccion.utilId !== id));
+    setRevision(v => v + 1);
   };
   const guardarListaUtil = async (lista: ListaUtil): Promise<void> => {
     if (rolUsuario === "Auxiliar") throw new Error("Auxiliar no puede modificar listas.");
@@ -865,6 +908,7 @@ export const AppProvider = ({ children, cliente, habilitado = false, idUsuario, 
         cliente: supabase,
         aniosEscolares,
         matriculas,
+        asignacionesMateriales,
         recargarDatos: () => setRevision(v => v + 1),
 
         estudiantes,
@@ -874,6 +918,9 @@ export const AppProvider = ({ children, cliente, habilitado = false, idUsuario, 
         listas,
 
         recepciones,
+        recepcionesAnuales,
+        movimientosAnuales,
+        consultaRecepciones,
 
         movimientos,
 
@@ -897,7 +944,7 @@ export const AppProvider = ({ children, cliente, habilitado = false, idUsuario, 
 
         editarUtil,
 
-        desactivarUtil,
+        eliminarUtil,
         guardarListaUtil,
 
         eliminarListaUtil,

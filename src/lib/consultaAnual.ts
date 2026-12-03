@@ -11,6 +11,7 @@ export function resolverPeriodo(periodos: PeriodoConsulta[], id: string) {
 }
 export const vistasAnuales = ['estudiantes', 'listas', 'recepcion', 'control_stock', 'movimientos', 'reportes'];
 export function requiereConsultaAnual(vista: string, modo: 'real' | 'demo' | null, periodo: PeriodoConsulta | null) {
-  if (['inicio', 'utiles', 'prediccion'].includes(vista)) return modo === 'demo' || !!periodo && periodo.estado !== 'Activo';
+  if (['utiles', 'listas', 'recepcion', 'reportes'].includes(vista)) return modo === 'demo';
+  if (['inicio', 'prediccion'].includes(vista)) return modo === 'demo' || !!periodo && periodo.estado !== 'Activo';
   return vistasAnuales.includes(vista) && (modo === 'demo' || !!periodo && periodo.estado !== 'Activo');
 }
