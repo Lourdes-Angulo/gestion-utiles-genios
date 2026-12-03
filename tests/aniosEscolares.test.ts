@@ -1258,3 +1258,187 @@ test('Las lecturas paginadas pueden completarse por separado y conservan los err
   await leerFilasInstitucionales(cliente, 'matriculas', cancelado.signal);
   assert.equal(rangos.length, 3);
 });
+
+test('La optimización RLS conserva filas por rol y consulta listas como conjunto', async t => {
+  const db = await prepararBase();
+  t.after(() => db.close());
+  await identidad(db, adminSub);
+  const activo = (await operar(db, 'crear', { anio: 2026, fecha_inicio: '2026-03-01', fecha_fin: '2026-12-20' })).id!;
+  await operar(db, 'activar', { anio_id: activo, confirmado: true });
+  const anterior = (await operar(db, 'crear', { anio: 2025, fecha_inicio: '2025-03-01', fecha_fin: '2025-12-20' })).id!;
+  await operar(db, 'asignar_personal', { anio_id: anterior, usuario_id: 'docente', nivel: 'Inicial', grado: '5 años' });
+  await db.exec('reset role');
+  await db.exec(await readFile(new URL('../supabase/migrations/20261203_01_desacoplar_lectura_recepcion_rls.sql', import.meta.url), 'utf8'));
+  await db.exec(`
+    insert into public.usuarios(id,nombre,rol,estado,clerk_user_id,debe_cambiar_contrasena,nivel_asignado,aula_asignada)
+    values ('sin-anual','Profesora de prueba','Profesora','Activo','user_sin_anual',false,'Inicial','4 años');
+    insert into public.utiles(id,nombre,"stockActual","stockMinimo")
+      select 'p-'||n,'Prueba',0,0 from generate_series(1,300) n;
+    insert into public.listas_utiles values
+      ('l-vecina','2026','Inicial','5 años','[{"utilId":"p-2"},{"utilId":3}]'),
+      ('l-primaria','2026','Primaria','1er Grado','[{"utilId":"p-3"}]'),
+      ('l-anterior','2025','Inicial','5 años','[{"utilId":"p-4"},{"utilId":null}]'),
+      ('lista-restringida','2026','Inicial','4 años','[{"utilId":"p-5"}]'),
+      ('l-documento','2025','Inicial','4 años','{"utilId":"p-6"}');
+    insert into public.matriculas (anio_id,estudiante_id,nivel,grado,creado_por)
+      values ('${activo}','e1','Inicial','3 años','admin'),('${activo}','e2','Inicial','4 años','admin'),('${anterior}','e3','Inicial','5 años','admin');
+    insert into public.recepciones(id,"estudianteId",anio_id,matricula_id,items)
+      select 'r-'||estudiante_id,estudiante_id,anio_id,id,'[]'::jsonb from public.matriculas where anio_id='${activo}';
+    update public.anios_escolares set estado='En preparación' where anio=2026;
+    update public.anios_escolares set estado='Activo' where anio=2025;
+    insert into public.recepciones(id,"estudianteId",anio_id,matricula_id,items)
+      select 'r-'||estudiante_id,estudiante_id,anio_id,id,'[]'::jsonb from public.matriculas where anio_id='${anterior}';
+    update public.anios_escolares set estado='Cerrado',cerrado_en=now(),cerrado_por='admin' where anio=2025;
+    update public.anios_escolares set estado='Activo' where anio=2026;
+  `);
+  const sujetos = [adminSub, directoraSub, secretariaSub, 'user_docente','user_auxiliar','user_sin_anual','desconocido'];
+  const tablas = ['utiles','listas_utiles','matriculas','estudiantes','recepciones','asignaciones_personal_anuales'];
+  async function alcance() {
+    const resultados = [];
+    for (const sujeto of sujetos) {
+      await identidad(db, sujeto);
+      for (const tabla of tablas) resultados.push(await escalar(db, `select array_agg(id order by id) from public.${tabla}`));
+    }
+    return resultados;
+  }
+  async function medirCatalogo() {
+    await identidad(db, 'user_docente');
+    const sql = 'select * from public.utiles order by id limit 250';
+    await db.query(sql);
+    const medidas: number[] = [];
+    for (let i=0;i<3;i++) {
+      const inicio=performance.now();
+      await db.query(sql);
+      medidas.push(performance.now()-inicio);
+    }
+    return medidas.sort((a,b) => a-b)[1];
+  }
+  const estado = async () => {
+    await db.exec('reset role');
+    const politicas = (await db.query("select * from pg_policies where schemaname='public' order by tablename,policyname")).rows;
+    const datos = [];
+    for (const tabla of [...tablas, 'movimientos', 'evaluaciones_stock']) {
+      datos.push(await escalar(db, `select jsonb_agg(to_jsonb(t) order by to_jsonb(t)) from public.${tabla} t`));
+    }
+    return { politicas, datos };
+  };
+  const version = (archivo: string) => readFile(new URL('../supabase/' + archivo, import.meta.url), 'utf8');
+  const aplicar = await version('migrations/20261203_02_optimizar_lecturas_rls.sql');
+  const reversion = await version('reversion_20261203_02_optimizar_lecturas_rls.sql');
+  const verificacion = await version('verificar_20261203_02_optimizar_lecturas_rls.sql');
+  const antes = await alcance();
+  const original = await estado();
+  const msAntes = await medirCatalogo();
+  await db.exec('reset role');
+  await db.exec(aplicar);
+  assert.deepEqual(await alcance(), antes);
+  const msDespues = await medirCatalogo();
+  const plan = JSON.stringify(await db.query('explain (verbose, format json) select * from public.utiles order by id limit 250'));
+  assert.match(plan, /sigue_materiales_de_listas_visibles/);
+  assert.doesNotMatch(plan, /sigue_puede_leer_catalogo_materiales/);
+  assert.equal(await escalar(db, "select has_function_privilege('anon','public.sigue_materiales_de_listas_visibles()','EXECUTE')"), false);
+  assert.deepEqual(await escalar(db, "select array_agg(id order by id) from public.utiles"), ['p-4','u1']);
+  type NodoPlan = { Plans?: NodoPlan[]; Output?: string[]; 'Actual Loops': number };
+  const ejecucion = await db.query<{ 'QUERY PLAN': { Plan: NodoPlan }[] }>(
+    'explain (analyze, verbose, format json) select * from public.utiles order by id limit 250'
+  );
+  function buscarSubplan(nodo: NodoPlan): NodoPlan[] {
+    return [
+      ...(nodo.Output?.includes('sigue_materiales_de_listas_visibles()') ? [nodo] : []),
+      ...(nodo.Plans ?? []).flatMap(buscarSubplan),
+    ];
+  }
+  assert.deepEqual(buscarSubplan(ejecucion.rows[0]['QUERY PLAN'][0].Plan).map(nodo => nodo['Actual Loops']), [1]);
+  await identidad(db, 'user_docente');
+  assert.deepEqual(await escalar(db, 'select array_agg(id order by id) from public.recepciones'), ['r-e1','r-e3']);
+  assert.equal(await escalar(db, "select count(*)::int from public.matriculas where estudiante_id='e3'"), 1);
+  await identidad(db, 'user_sin_anual');
+  assert.deepEqual(await escalar(db, 'select array_agg(id order by id) from public.recepciones'), ['r-e2']);
+  assert.equal(await escalar(db, "select count(*)::int from public.matriculas where estudiante_id='e3'"), 0);
+  await identidad(db, 'user_auxiliar');
+  assert.deepEqual(await escalar(db, 'select array_agg(id order by id) from public.recepciones'), ['r-e1','r-e2']);
+  const optimizado = await estado();
+  assert.deepEqual(optimizado.datos, original.datos);
+  assert.equal(optimizado.politicas.filter((p, indice) => JSON.stringify(p) !== JSON.stringify(original.politicas[indice])).length, 9);
+  const verificadas = (await db.exec(verificacion)).flatMap(resultado => resultado.rows);
+  assert.equal(verificadas.filter(fila => fila.lectura_instalada === true && fila.rls_activa === true).length, 9);
+  assert.ok(verificadas.some(fila => fila.usa_permisos_del_invocador && fila.autenticado_autorizado && fila.anon_bloqueado));
+
+  await db.exec(reversion);
+  assert.equal(await escalar(db, "select to_regprocedure('public.sigue_materiales_de_listas_visibles()')"), null);
+  assert.deepEqual(await estado(), original);
+  assert.deepEqual(await alcance(), antes);
+
+  await db.exec('reset role');
+  await db.exec(aplicar);
+  assert.deepEqual(await estado(), optimizado);
+  assert.deepEqual(await alcance(), antes);
+  t.diagnostic(`Catálogo PGlite, 300 útiles sintéticos, mediana de 3: ${msAntes.toFixed(1)} ms antes; ${msDespues.toFixed(1)} ms después`);
+});
+
+test('Inicio espera los datos de cada gráfico, anima la entrada una vez y respeta movimiento reducido', async () => {
+  const require = createRequire(import.meta.url);
+  const original = await readFile(new URL('../src/components/ViewInicio.tsx', import.meta.url), 'utf8');
+  const { outputText } = ts.transpileModule(original, {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX, target: ts.ScriptTarget.ES2022 },
+  });
+  const exports = { default: undefined as unknown as ComponentType<{ setVistaActiva: (vista: string) => void }> };
+  let pendiente = ['utiles', 'movimientos'];
+  let reducido = false;
+  let estados: unknown[] = [];
+  let cursor = 0;
+  const entradas: { grafico: string; activo: boolean; empezar: () => void; terminar: () => void }[] = [];
+  const nombres = ['ResponsiveContainer','PieChart','Pie','Cell','BarChart','Bar','XAxis','YAxis','CartesianGrid',
+    'Tooltip','Legend','LineChart','Line','AreaChart','Area'];
+  const graficos = Object.fromEntries(nombres.map(nombre => [nombre, (props: {
+    children?: React.ReactNode; dataKey?: string; isAnimationActive?: boolean; onAnimationStart?: () => void; onAnimationEnd?: () => void;
+  }) => {
+    if (props.onAnimationEnd) entradas.push({ grafico: nombre === 'Pie' ? nombre : props.dataKey!, activo: props.isAnimationActive!, empezar: props.onAnimationStart!, terminar: props.onAnimationEnd });
+    return createElement(nombre === 'AreaChart' ? 'svg' : 'div', null, props.children);
+  }]));
+  const utiles = [{ id: 'u1', nombre: 'Cuaderno', stockActual: 4, stockMinimo: 1 }];
+  const mes = new Date();
+  const fecha = `${mes.getFullYear()}-${String(mes.getMonth()+1).padStart(2,'0')}-01`;
+  let movimientos = [{ tipo: 'Entrada', fecha, cantidad: 4, utilId: 'u1', utilNombre: 'Cuaderno' },
+    { tipo: 'Salida', fecha, cantidad: 2, utilId: 'u1', utilNombre: 'Cuaderno' }];
+  const mocks: Record<string, unknown> = {
+    react: { ...require('react'), useState: (inicial: unknown) => {
+      const indice = cursor++;
+      if (!(indice in estados)) estados[indice] = inicial;
+      return [estados[indice], (valor: unknown) => {
+        estados[indice] = typeof valor === 'function' ? valor(estados[indice]) : valor;
+      }];
+    } },
+    'motion/react': { useReducedMotion: () => reducido },
+    recharts: graficos,
+    '../context/AppContext': { useApp: () => ({
+      estudiantes: [], utiles, recepciones: [], alertas: [], movimientos,
+      configuracionColegio: {}, lecturasInicialesPendientes: pendiente,
+    }) },
+  };
+  new Function('exports','require',outputText)(exports, (id: string) => id in mocks ? mocks[id] : require(id));
+  function render() {
+    entradas.length = 0;
+    cursor = 0;
+    renderToStaticMarkup(createElement(exports.default, { setVistaActiva: () => {} }));
+    return entradas.map(({ grafico, activo }) => [grafico, activo]);
+  }
+  assert.deepEqual(render(), []);
+  pendiente = ['movimientos'];
+  assert.deepEqual(render(), [['Pie', true]]);
+  entradas[0].terminar();
+  pendiente = [];
+  assert.equal(render().length, 7);
+  assert.equal(entradas.filter(e => e.activo).length, 6);
+  entradas.find(e => e.grafico === 'cantidad')!.empezar();
+  movimientos = [...movimientos, { tipo: 'Entrada', fecha, cantidad: 1, utilId: 'u1', utilNombre: 'Cuaderno' }];
+  render();
+  assert.equal(entradas.find(e => e.grafico === 'cantidad')?.activo, false);
+  entradas.forEach(e => e.terminar());
+  render();
+  assert.ok(entradas.every(e => !e.activo));
+  reducido = true;
+  estados = [];
+  render();
+  assert.ok(entradas.every(e => !e.activo));
+});
