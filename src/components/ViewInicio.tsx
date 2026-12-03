@@ -3,8 +3,8 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useCallback, useMemo, useState } from "react";
-import { useReducedMotion } from "motion/react";
+import { useMemo } from "react";
+import { EntradaGrafico } from "./EntradaGrafico";
 import { useApp } from "../context/AppContext";
 import {
   GraduationCap,
@@ -39,21 +39,9 @@ interface ViewInicioProps {
   setVistaActiva: (vista: string) => void;
 }
 
-function useAnimacionInicial(datos: readonly unknown[], tieneDatos: boolean, animar: boolean) {
-  const [inicio, setInicio] = useState<readonly unknown[]>();
-  const [terminada, setTerminada] = useState(false);
-  return {
-    isAnimationActive: animar && tieneDatos && !terminada && (!inicio || inicio === datos),
-    onAnimationStart: useCallback(() => setInicio(prev => prev ?? datos), [datos]),
-    onAnimationEnd: useCallback(() => setTerminada(true), []),
-    animationDuration: 550,
-  };
-}
-
 export default function ViewInicio({ setVistaActiva }: ViewInicioProps) {
   const { estudiantes, utiles: productos, recepciones, alertas, movimientos, configuracionColegio, lecturasInicialesPendientes } = useApp();
   const utiles = useMemo(() => productos.map(u => ({ ...u, stockActual: u.stockDisponible ?? u.stockActual })), [productos]);
-  const movimientoReducido = useReducedMotion();
 
   // 1. Calculate indicators
   const cargando = (tabla: string) => lecturasInicialesPendientes.includes(tabla);
@@ -133,15 +121,6 @@ export default function ViewInicio({ setVistaActiva }: ViewInicioProps) {
   }), [utiles, movimientos]);
   const stockListo = !cargando("utiles");
   const movimientosListos = !cargando("movimientos");
-
-  const animar = movimientoReducido === false;
-  const animarStock = useAnimacionInicial(dataEstadoStock, totalUtiles > 0, animar);
-  const animarRecibidos = useAnimacionInicial(dataRecibidosPorMes, dataRecibidosPorMes.some(d => d.cantidad > 0), animar);
-  const animarConsumo = useAnimacionInicial(dataMayorConsumo, dataMayorConsumo.length > 0, animar);
-  const animarActual = useAnimacionInicial(dataProyeccion, dataProyeccion.length > 0, animar);
-  const animarDemanda = useAnimacionInicial(dataProyeccion, dataProyeccion.length > 0, animar);
-  const animarEntradas = useAnimacionInicial(dataEvolucion, dataEvolucion.some(d => d.entradas > 0), animar);
-  const animarSalidas = useAnimacionInicial(dataEvolucion, dataEvolucion.some(d => d.salidas > 0), animar);
 
   return (
     <div className="flex-1 overflow-y-auto p-8 space-y-8 bg-[#f0f4f8]">
@@ -250,28 +229,30 @@ export default function ViewInicio({ setVistaActiva }: ViewInicioProps) {
           </div>
 
           <div className="h-60 flex items-center justify-center relative">
-            {stockListo ? <ResponsiveContainer width="100%" height="100%">
-              <PieChart>
-                <Pie
-                  {...animarStock}
-                  data={dataEstadoStock}
-                  cx="50%"
-                  cy="50%"
-                  innerRadius={60}
-                  outerRadius={80}
-                  paddingAngle={5}
-                  dataKey="value"
-                >
-                  {dataEstadoStock.map((entry, index) => (
-                    <Cell key={`cell-${index}`} fill={entry.color} />
-                  ))}
-                </Pie>
-                <Tooltip
-                  formatter={(value) => [`${value} útiles`, 'Cantidad']}
-                  contentStyle={{ background: "#1e293b", color: "#f8fafc", borderRadius: "8px", fontSize: "12px", border: "none" }}
-                />
-              </PieChart>
-            </ResponsiveContainer> : <p role="status" className="p-3 text-xs text-slate-500">Consultando datos del gráfico…</p>}
+            {stockListo ? <EntradaGrafico id="stock" direccion="suave" className="h-full w-full">
+              <ResponsiveContainer width="100%" height="100%">
+                <PieChart>
+                  <Pie
+                    isAnimationActive={false}
+                    data={dataEstadoStock}
+                    cx="50%"
+                    cy="50%"
+                    innerRadius={60}
+                    outerRadius={80}
+                    paddingAngle={5}
+                    dataKey="value"
+                  >
+                    {dataEstadoStock.map((entry, index) => (
+                      <Cell key={`cell-${index}`} fill={entry.color} />
+                    ))}
+                  </Pie>
+                  <Tooltip
+                    formatter={(value) => [`${value} útiles`, 'Cantidad']}
+                    contentStyle={{ background: "#1e293b", color: "#f8fafc", borderRadius: "8px", fontSize: "12px", border: "none" }}
+                  />
+                </PieChart>
+              </ResponsiveContainer>
+            </EntradaGrafico> : <p role="status" className="p-3 text-xs text-slate-500">Consultando datos del gráfico…</p>}
 
             {/* Center Summary Label */}
             <div className="absolute flex flex-col items-center">
@@ -305,22 +286,24 @@ export default function ViewInicio({ setVistaActiva }: ViewInicioProps) {
           </div>
 
           <div className="h-68">
-            {movimientosListos ? <ResponsiveContainer width="100%" height="100%">
-              <BarChart data={dataRecibidosPorMes} margin={{ top: 10, right: 10, left: -20, bottom: 0 }}>
-                <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#f1f5f9" />
-                <XAxis dataKey="mes" tickLine={false} axisLine={false} tick={{ fill: "#94a3b8", fontSize: 11 }} />
-                <YAxis tickLine={false} axisLine={false} tick={{ fill: "#94a3b8", fontSize: 11 }} />
-                <Tooltip
-                  cursor={{ fill: '#f8fafc' }}
-                  contentStyle={{ background: "#1e293b", color: "#f8fafc", borderRadius: "8px", fontSize: "12px", border: "none" }}
-                />
-                <Bar {...animarRecibidos} dataKey="cantidad" name="Útiles Recibidos" fill="#c4b5fd" radius={[6, 6, 0, 0]}>
-                  {dataRecibidosPorMes.map((entry, index) => (
-                    <Cell key={`cell-${index}`} fill="#a7f3d0" />
-                  ))}
-                </Bar>
-              </BarChart>
-            </ResponsiveContainer> : <p role="status" className="p-3 text-xs text-slate-500">Consultando datos del gráfico…</p>}
+            {movimientosListos ? <EntradaGrafico id="recibidos" direccion="vertical" className="h-full w-full">
+              <ResponsiveContainer width="100%" height="100%">
+                <BarChart data={dataRecibidosPorMes} margin={{ top: 10, right: 10, left: -20, bottom: 0 }}>
+                  <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#f1f5f9" />
+                  <XAxis dataKey="mes" tickLine={false} axisLine={false} tick={{ fill: "#94a3b8", fontSize: 11 }} />
+                  <YAxis tickLine={false} axisLine={false} tick={{ fill: "#94a3b8", fontSize: 11 }} />
+                  <Tooltip
+                    cursor={{ fill: '#f8fafc' }}
+                    contentStyle={{ background: "#1e293b", color: "#f8fafc", borderRadius: "8px", fontSize: "12px", border: "none" }}
+                  />
+                  <Bar isAnimationActive={false} dataKey="cantidad" name="Útiles Recibidos" fill="#c4b5fd" radius={[6, 6, 0, 0]}>
+                    {dataRecibidosPorMes.map((entry, index) => (
+                      <Cell key={`cell-${index}`} fill="#a7f3d0" />
+                    ))}
+                  </Bar>
+                </BarChart>
+              </ResponsiveContainer>
+            </EntradaGrafico> : <p role="status" className="p-3 text-xs text-slate-500">Consultando datos del gráfico…</p>}
           </div>
         </div>
 
@@ -338,15 +321,17 @@ export default function ViewInicio({ setVistaActiva }: ViewInicioProps) {
             </div>
           </div>
           <div className="h-60">
-            {movimientosListos ? <ResponsiveContainer width="100%" height="100%">
-              <BarChart layout="vertical" data={dataMayorConsumo} margin={{ top: 10, right: 10, left: -10, bottom: 0 }}>
-                <CartesianGrid strokeDasharray="3 3" horizontal={false} stroke="#f1f5f9" />
-                <XAxis type="number" tickLine={false} axisLine={false} tick={{ fill: "#94a3b8", fontSize: 10 }} />
-                <YAxis dataKey="name" type="category" tickLine={false} axisLine={false} tick={{ fill: "#475569", fontSize: 10 }} width={80} />
-                <Tooltip contentStyle={{ background: "#1e293b", color: "#f8fafc", borderRadius: "8px", fontSize: "11px", border: "none" }} />
-                <Bar {...animarConsumo} dataKey="consumo" fill="#34d399" radius={[0, 4, 4, 0]} />
-              </BarChart>
-            </ResponsiveContainer> : <p role="status" className="p-3 text-xs text-slate-500">Consultando datos del gráfico…</p>}
+            {movimientosListos ? <EntradaGrafico id="consumo" direccion="horizontal" className="h-full w-full">
+              <ResponsiveContainer width="100%" height="100%">
+                <BarChart layout="vertical" data={dataMayorConsumo} margin={{ top: 10, right: 10, left: -10, bottom: 0 }}>
+                  <CartesianGrid strokeDasharray="3 3" horizontal={false} stroke="#f1f5f9" />
+                  <XAxis type="number" tickLine={false} axisLine={false} tick={{ fill: "#94a3b8", fontSize: 10 }} />
+                  <YAxis dataKey="name" type="category" tickLine={false} axisLine={false} tick={{ fill: "#475569", fontSize: 10 }} width={80} />
+                  <Tooltip contentStyle={{ background: "#1e293b", color: "#f8fafc", borderRadius: "8px", fontSize: "11px", border: "none" }} />
+                  <Bar isAnimationActive={false} dataKey="consumo" fill="#34d399" radius={[0, 4, 4, 0]} />
+                </BarChart>
+              </ResponsiveContainer>
+            </EntradaGrafico> : <p role="status" className="p-3 text-xs text-slate-500">Consultando datos del gráfico…</p>}
           </div>
         </div>
 
@@ -362,17 +347,19 @@ export default function ViewInicio({ setVistaActiva }: ViewInicioProps) {
             </div>
           </div>
           <div className="h-60">
-            {stockListo && movimientosListos ? <ResponsiveContainer width="100%" height="100%">
-              <LineChart data={dataProyeccion} margin={{ top: 15, right: 15, left: -20, bottom: 0 }}>
-                <CartesianGrid strokeDasharray="3 3" stroke="#f1f5f9" />
-                <XAxis dataKey="name" tickLine={false} axisLine={false} tick={{ fill: "#94a3b8", fontSize: 9 }} />
-                <YAxis tickLine={false} axisLine={false} tick={{ fill: "#94a3b8", fontSize: 10 }} />
-                <Tooltip contentStyle={{ background: "#1e293b", color: "#f8fafc", borderRadius: "8px", fontSize: "11px", border: "none" }} />
-                <Legend iconSize={8} wrapperStyle={{ fontSize: "10px", marginTop: "10px" }} />
-                <Line {...animarActual} type="monotone" dataKey="actual" name="Stock Actual" stroke="#10b981" strokeWidth={3} activeDot={{ r: 6 }} />
-                <Line {...animarDemanda} type="monotone" dataKey="proyectado" name="Demanda Est." stroke="#3b82f6" strokeWidth={3} strokeDasharray="5 5" />
-              </LineChart>
-            </ResponsiveContainer> : <p role="status" className="p-3 text-xs text-slate-500">Consultando datos del gráfico…</p>}
+            {stockListo && movimientosListos ? <EntradaGrafico id="demanda" direccion="horizontal" className="h-full w-full">
+              <ResponsiveContainer width="100%" height="100%">
+                <LineChart data={dataProyeccion} margin={{ top: 15, right: 15, left: -20, bottom: 0 }}>
+                  <CartesianGrid strokeDasharray="3 3" stroke="#f1f5f9" />
+                  <XAxis dataKey="name" tickLine={false} axisLine={false} tick={{ fill: "#94a3b8", fontSize: 9 }} />
+                  <YAxis tickLine={false} axisLine={false} tick={{ fill: "#94a3b8", fontSize: 10 }} />
+                  <Tooltip contentStyle={{ background: "#1e293b", color: "#f8fafc", borderRadius: "8px", fontSize: "11px", border: "none" }} />
+                  <Legend iconSize={8} wrapperStyle={{ fontSize: "10px", marginTop: "10px" }} />
+                  <Line isAnimationActive={false} type="monotone" dataKey="actual" name="Stock Actual" stroke="#10b981" strokeWidth={3} activeDot={{ r: 6 }} />
+                  <Line isAnimationActive={false} type="monotone" dataKey="proyectado" name="Demanda Est." stroke="#3b82f6" strokeWidth={3} strokeDasharray="5 5" />
+                </LineChart>
+              </ResponsiveContainer>
+            </EntradaGrafico> : <p role="status" className="p-3 text-xs text-slate-500">Consultando datos del gráfico…</p>}
           </div>
         </div>
 
@@ -385,27 +372,29 @@ export default function ViewInicio({ setVistaActiva }: ViewInicioProps) {
             </div>
           </div>
           <div className="h-60">
-            {movimientosListos ? <ResponsiveContainer width="100%" height="100%">
-              <AreaChart data={dataEvolucion} margin={{ top: 15, right: 15, left: -20, bottom: 0 }}>
-                <defs>
-                  <linearGradient id="colorEntradas" x1="0" y1="0" x2="0" y2="1">
-                    <stop offset="5%" stopColor="#34d399" stopOpacity={0.3} />
-                    <stop offset="95%" stopColor="#34d399" stopOpacity={0} />
-                  </linearGradient>
-                  <linearGradient id="colorSalidas" x1="0" y1="0" x2="0" y2="1">
-                    <stop offset="5%" stopColor="#fb7185" stopOpacity={0.3} />
-                    <stop offset="95%" stopColor="#fb7185" stopOpacity={0} />
-                  </linearGradient>
-                </defs>
-                <CartesianGrid strokeDasharray="3 3" stroke="#f1f5f9" />
-                <XAxis dataKey="mes" tickLine={false} axisLine={false} tick={{ fill: "#94a3b8", fontSize: 10 }} />
-                <YAxis tickLine={false} axisLine={false} tick={{ fill: "#94a3b8", fontSize: 10 }} />
-                <Tooltip contentStyle={{ background: "#1e293b", color: "#f8fafc", borderRadius: "8px", fontSize: "11px", border: "none" }} />
-                <Legend iconSize={8} wrapperStyle={{ fontSize: "10px", marginTop: "10px" }} />
-                <Area {...animarEntradas} type="monotone" dataKey="entradas" name="Entradas" stroke="#10b981" fillOpacity={1} fill="url(#colorEntradas)" />
-                <Area {...animarSalidas} type="monotone" dataKey="salidas" name="Salidas" stroke="#f43f5e" fillOpacity={1} fill="url(#colorSalidas)" />
-              </AreaChart>
-            </ResponsiveContainer> : <p role="status" className="p-3 text-xs text-slate-500">Consultando datos del gráfico…</p>}
+            {movimientosListos ? <EntradaGrafico id="evolucion" direccion="horizontal" className="h-full w-full">
+              <ResponsiveContainer width="100%" height="100%">
+                <AreaChart data={dataEvolucion} margin={{ top: 15, right: 15, left: -20, bottom: 0 }}>
+                  <defs>
+                    <linearGradient id="colorEntradas" x1="0" y1="0" x2="0" y2="1">
+                      <stop offset="5%" stopColor="#34d399" stopOpacity={0.3} />
+                      <stop offset="95%" stopColor="#34d399" stopOpacity={0} />
+                    </linearGradient>
+                    <linearGradient id="colorSalidas" x1="0" y1="0" x2="0" y2="1">
+                      <stop offset="5%" stopColor="#fb7185" stopOpacity={0.3} />
+                      <stop offset="95%" stopColor="#fb7185" stopOpacity={0} />
+                    </linearGradient>
+                  </defs>
+                  <CartesianGrid strokeDasharray="3 3" stroke="#f1f5f9" />
+                  <XAxis dataKey="mes" tickLine={false} axisLine={false} tick={{ fill: "#94a3b8", fontSize: 10 }} />
+                  <YAxis tickLine={false} axisLine={false} tick={{ fill: "#94a3b8", fontSize: 10 }} />
+                  <Tooltip contentStyle={{ background: "#1e293b", color: "#f8fafc", borderRadius: "8px", fontSize: "11px", border: "none" }} />
+                  <Legend iconSize={8} wrapperStyle={{ fontSize: "10px", marginTop: "10px" }} />
+                  <Area isAnimationActive={false} type="monotone" dataKey="entradas" name="Entradas" stroke="#10b981" fillOpacity={1} fill="url(#colorEntradas)" />
+                  <Area isAnimationActive={false} type="monotone" dataKey="salidas" name="Salidas" stroke="#f43f5e" fillOpacity={1} fill="url(#colorSalidas)" />
+                </AreaChart>
+              </ResponsiveContainer>
+            </EntradaGrafico> : <p role="status" className="p-3 text-xs text-slate-500">Consultando datos del gráfico…</p>}
           </div>
         </div>
 

@@ -1,3 +1,5 @@
+import { useRef } from 'react';
+import { EntradaGrafico } from '../EntradaGrafico';
 import React, { useState } from "react";
 import { useApp } from "./demoContext";
 import jsPDF from "jspdf";
@@ -30,6 +32,7 @@ import {
   Legend
 } from "recharts";
 export default function ViewReportes() {
+  const graficosVistos = useRef(new Set<string>()).current;
   const { recepciones, utiles, movimientos, predicciones, configuracionColegio } = useApp();
   const [reporteActivo, setReporteActivo] = useState<"stock" | "entregas" | "faltantes" | "consumo">("stock");
   // Download simulation states*
@@ -375,24 +378,26 @@ export default function ViewReportes() {
               </div>
             </div>
             <div className="h-56">
-              <ResponsiveContainer width="100%" height="100%">
-                <PieChart>
-                  <Pie
-                    data={dataEntregasChart}
-                    cx="50%"
-                    cy="50%"
-                    innerRadius={50}
-                    outerRadius={70}
-                    paddingAngle={4}
-                    dataKey="value"
-                  >
-                    {dataEntregasChart.map((entry, index) => (
-                      <Cell key={`cell-${index}`} fill={entry.color} />
-                    ))}
-                  </Pie>
-                  <Tooltip contentStyle={{ background: "#1e293b", color: "#f8fafc", borderRadius: "8px", fontSize: "11px", border: "none" }} />
-                </PieChart>
-              </ResponsiveContainer>
+              <EntradaGrafico id="resumen" direccion="vertical" className="h-full w-full" historial={graficosVistos}>
+                <ResponsiveContainer width="100%" height="100%">
+                  <PieChart>
+                    <Pie isAnimationActive={false}
+                      data={dataEntregasChart}
+                      cx="50%"
+                      cy="50%"
+                      innerRadius={50}
+                      outerRadius={70}
+                      paddingAngle={4}
+                      dataKey="value"
+                    >
+                      {dataEntregasChart.map((entry, index) => (
+                        <Cell key={`cell-${index}`} fill={entry.color} />
+                      ))}
+                    </Pie>
+                    <Tooltip contentStyle={{ background: "#1e293b", color: "#f8fafc", borderRadius: "8px", fontSize: "11px", border: "none" }} />
+                  </PieChart>
+                </ResponsiveContainer>
+              </EntradaGrafico>
             </div>
             <div className="space-y-2 mt-2">
               {dataEntregasChart.map((item, i) => (

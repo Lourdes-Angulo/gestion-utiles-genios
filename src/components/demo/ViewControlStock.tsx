@@ -1,3 +1,4 @@
+import { EntradaGrafico } from '../EntradaGrafico';
 /**
  * @license
  * SPDX-License-Identifier: Apache-2.0
@@ -87,7 +88,7 @@ export default function ViewControlStock() {
     <div className="flex-1 overflow-y-auto p-8 space-y-6 bg-[#f0f4f8]">
       
       {/* Metrics Summary cards */}
-      <div className="grid grid-cols-1 md:grid-cols-3 gap-5">
+      <EntradaGrafico id="resumen-stock" svg={false} listo={utiles.length > 0} className="grid grid-cols-1 md:grid-cols-3 gap-5">
         <div className="glass-card p-5 border-l-4 border-emerald-400 flex items-center justify-between">
           <div>
             <span className="text-[10px] text-slate-500 font-bold uppercase tracking-wider block">Ítems Disponibles</span>
@@ -110,7 +111,7 @@ export default function ViewControlStock() {
             <span className="text-[9px] text-amber-600 font-bold mt-1 block">Requieren compras o reposición</span>
           </div>
           <div className="p-3 bg-yellow-50 text-yellow-600 rounded-xl border border-yellow-100">
-            <AlertTriangle className="w-5 h-5 animate-pulse" />
+            <AlertTriangle className="w-5 h-5 motion-safe:animate-pulse" />
           </div>
         </div>
 
@@ -126,7 +127,7 @@ export default function ViewControlStock() {
             <AlertTriangle className="w-5 h-5" />
           </div>
         </div>
-      </div>
+      </EntradaGrafico>
 
       {/* Control Panel */}
       <div className="glass-card p-5 flex flex-col md:flex-row md:items-center justify-between gap-4">
@@ -247,7 +248,7 @@ export default function ViewControlStock() {
                         ut.estadoStock === "Sin stock"
                           ? "bg-rose-50 text-rose-700 border border-rose-150"
                           : ut.estadoStock === "Bajo"
-                          ? "bg-amber-50 text-amber-700 border border-amber-150 animate-pulse"
+                          ? "bg-amber-50 text-amber-700 border border-amber-150 motion-safe:animate-pulse"
                           : "bg-emerald-50 text-emerald-700 border border-emerald-150"
                       }`}>
                         <span className={`w-1.5 h-1.5 rounded-full ${

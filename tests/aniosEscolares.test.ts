@@ -1376,7 +1376,7 @@ test('La optimización RLS conserva filas por rol y consulta listas como conjunt
   t.diagnostic(`Catálogo PGlite, 300 útiles sintéticos, mediana de 3: ${msAntes.toFixed(1)} ms antes; ${msDespues.toFixed(1)} ms después`);
 });
 
-test('Inicio espera los datos de cada gráfico, anima la entrada una vez y respeta movimiento reducido', async () => {
+test('Inicio monta cada gráfico cuando llegan sus datos y delega la entrada al contenedor visible', async () => {
   const require = createRequire(import.meta.url);
   const original = await readFile(new URL('../src/components/ViewInicio.tsx', import.meta.url), 'utf8');
   const { outputText } = ts.transpileModule(original, {
@@ -1384,61 +1384,35 @@ test('Inicio espera los datos de cada gráfico, anima la entrada una vez y respe
   });
   const exports = { default: undefined as unknown as ComponentType<{ setVistaActiva: (vista: string) => void }> };
   let pendiente = ['utiles', 'movimientos'];
-  let reducido = false;
-  let estados: unknown[] = [];
-  let cursor = 0;
-  const entradas: { grafico: string; activo: boolean; empezar: () => void; terminar: () => void }[] = [];
+  const entradas: string[] = [];
   const nombres = ['ResponsiveContainer','PieChart','Pie','Cell','BarChart','Bar','XAxis','YAxis','CartesianGrid',
     'Tooltip','Legend','LineChart','Line','AreaChart','Area'];
   const graficos = Object.fromEntries(nombres.map(nombre => [nombre, (props: {
-    children?: React.ReactNode; dataKey?: string; isAnimationActive?: boolean; onAnimationStart?: () => void; onAnimationEnd?: () => void;
+    children?: React.ReactNode; isAnimationActive?: boolean;
   }) => {
-    if (props.onAnimationEnd) entradas.push({ grafico: nombre === 'Pie' ? nombre : props.dataKey!, activo: props.isAnimationActive!, empezar: props.onAnimationStart!, terminar: props.onAnimationEnd });
+    if (['Pie','Bar','Line','Area'].includes(nombre)) assert.equal(props.isAnimationActive, false);
     return createElement(nombre === 'AreaChart' ? 'svg' : 'div', null, props.children);
   }]));
-  const utiles = [{ id: 'u1', nombre: 'Cuaderno', stockActual: 4, stockMinimo: 1 }];
-  const mes = new Date();
-  const fecha = `${mes.getFullYear()}-${String(mes.getMonth()+1).padStart(2,'0')}-01`;
-  let movimientos = [{ tipo: 'Entrada', fecha, cantidad: 4, utilId: 'u1', utilNombre: 'Cuaderno' },
-    { tipo: 'Salida', fecha, cantidad: 2, utilId: 'u1', utilNombre: 'Cuaderno' }];
   const mocks: Record<string, unknown> = {
-    react: { ...require('react'), useState: (inicial: unknown) => {
-      const indice = cursor++;
-      if (!(indice in estados)) estados[indice] = inicial;
-      return [estados[indice], (valor: unknown) => {
-        estados[indice] = typeof valor === 'function' ? valor(estados[indice]) : valor;
-      }];
-    } },
-    'motion/react': { useReducedMotion: () => reducido },
     recharts: graficos,
+    './EntradaGrafico': { EntradaGrafico: ({ id, children }: { id: string; children: React.ReactNode }) => {
+      entradas.push(id);
+      return children;
+    } },
     '../context/AppContext': { useApp: () => ({
-      estudiantes: [], utiles, recepciones: [], alertas: [], movimientos,
+      estudiantes: [], utiles: [], recepciones: [], alertas: [], movimientos: [],
       configuracionColegio: {}, lecturasInicialesPendientes: pendiente,
     }) },
   };
   new Function('exports','require',outputText)(exports, (id: string) => id in mocks ? mocks[id] : require(id));
   function render() {
     entradas.length = 0;
-    cursor = 0;
     renderToStaticMarkup(createElement(exports.default, { setVistaActiva: () => {} }));
-    return entradas.map(({ grafico, activo }) => [grafico, activo]);
+    return [...entradas];
   }
   assert.deepEqual(render(), []);
   pendiente = ['movimientos'];
-  assert.deepEqual(render(), [['Pie', true]]);
-  entradas[0].terminar();
+  assert.deepEqual(render(), ['stock']);
   pendiente = [];
-  assert.equal(render().length, 7);
-  assert.equal(entradas.filter(e => e.activo).length, 6);
-  entradas.find(e => e.grafico === 'cantidad')!.empezar();
-  movimientos = [...movimientos, { tipo: 'Entrada', fecha, cantidad: 1, utilId: 'u1', utilNombre: 'Cuaderno' }];
-  render();
-  assert.equal(entradas.find(e => e.grafico === 'cantidad')?.activo, false);
-  entradas.forEach(e => e.terminar());
-  render();
-  assert.ok(entradas.every(e => !e.activo));
-  reducido = true;
-  estados = [];
-  render();
-  assert.ok(entradas.every(e => !e.activo));
+  assert.deepEqual(render(), ['stock','recibidos','consumo','demanda','evolucion']);
 });
