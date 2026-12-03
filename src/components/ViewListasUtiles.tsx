@@ -2,7 +2,7 @@ import React, { useState, useRef, useEffect } from "react";
 
 import { useApp } from "../context/AppContext";
 import { useConsultaAnual } from '../context/ConsultaAnualContext';
-import { useRolInstitucional } from "../lib/useRolInstitucional";
+import { alcanceMateriales, asociacionesMateriales, listasDelAlcance, type NivelMateriales } from "../lib/alcanceMateriales";
 
 import { ListaUtil } from "../types";
 
@@ -170,6 +170,9 @@ export default function ViewListasUtiles() {
     estudiantes,
 
     usuarioActivo,
+    idSesion,
+    rolSesion: rol,
+    asignacionesMateriales,
 
     configuracionColegio,
     aniosEscolares,
@@ -179,31 +182,26 @@ export default function ViewListasUtiles() {
 
 
 
-  const { rol, nivelAsignado, aulaAsignada } = useRolInstitucional();
-  const [filtroNivel, setFiltroNivel] = useState<"" | "Inicial" | "Primaria">("");
+  const [filtroNivel, setFiltroNivel] = useState<"" | NivelMateriales>("");
   const { seleccionado, seleccionar } = useConsultaAnual();
+  const perfil = usuarioActivo.id === idSesion ? usuarioActivo : undefined;
+  const alcance = alcanceMateriales(rol, seleccionado, asignacionesMateriales, perfil);
+  const { nivel: nivelAsignado, grado: aulaAsignada } = alcance;
   const anioConsulta = String(seleccionado?.anio ?? configuracionColegio.anioEscolar ?? '');
   const setFiltroAnio = (anio: string) => {
     const periodo = aniosEscolares.find(a => String(a.anio) === anio);
     if (periodo) seleccionar(periodo.id);
   };
-  const periodoCerrado = aniosEscolares.some(a => String(a.anio) === anioConsulta && a.estado === 'Cerrado');
-
-  const [listaSeleccionada, setListaSeleccionada] = useState<ListaUtil | null>(listas[0] || null);
-
-
-
-  // Siempre presentar la versión actualizada desde AppContext, no una copia antigua.
-  useEffect(() => {
-    const disponibles = listas.filter(l =>
-      (!aniosEscolares.length || l.anioEscolar === anioConsulta) &&
-      (rol !== "Profesora" || (l.nivel === nivelAsignado && l.grado === aulaAsignada)) &&
-      (rol !== "Auxiliar" || l.nivel === nivelAsignado));
-    setListaSeleccionada(anterior => {
-      const actual = disponibles.find(l => l.id === anterior?.id);
-      return actual ?? disponibles[0] ?? null;
-    });
-  }, [listas, rol, nivelAsignado, aulaAsignada, anioConsulta, aniosEscolares]);
+  const soloLectura = !!seleccionado && seleccionado.estado !== "Activo";
+  const listasFiltradas = listasDelAlcance(listas, anioConsulta, rol, alcance, filtroNivel);
+  const [listaSeleccionadaId, setListaSeleccionadaId] = useState<string | null>(null);
+  const listaSeleccionada = listasFiltradas.find(l => l.id === listaSeleccionadaId) ?? listasFiltradas[0];
+  const materialesDeSusListas = asociacionesMateriales(listasFiltradas);
+  const materialesYaVinculados = asociacionesMateriales(listas);
+  const materialesFormulario = rol === "Profesora" ? utiles.filter(u =>
+    materialesDeSusListas.has(u.id) ||
+    (!!idSesion && u.alta_docente_por === idSesion && u.alta_docente_anio === seleccionado?.id && !materialesYaVinculados.has(u.id))
+  ) : utiles;
 
   const [mostrarModalCrear, setMostrarModalCrear] = useState(false);
   const [editandoListaId, setEditandoListaId] = useState<string | null>(null);
@@ -222,7 +220,10 @@ export default function ViewListasUtiles() {
 
 
 
-  const puedeGestionar = !periodoCerrado && ["Administrador", "Secretaria", "Profesora"].includes(rol ?? "");
+  const puedeGestionar = !soloLectura && (
+    rol === "Administrador" || rol === "Secretaria" ||
+    (rol === "Profesora" && alcance.asignado && nivelAsignado === perfil?.nivel_asignado && aulaAsignada === perfil?.aula_asignada)
+  );
   const esAdmin = rol === "Administrador";
 
 
@@ -237,7 +238,7 @@ export default function ViewListasUtiles() {
     setFormAnio(anioConsulta);
 
     const existente = rol === "Profesora"
-      ? listas.find(l => l.anioEscolar === configuracionColegio.anioEscolar && l.nivel === nivelAsignado && l.grado === aulaAsignada)
+      ? listasFiltradas[0]
       : null;
     setItemsForm(existente ? existente.items.map(item => ({ utilId: item.utilId, cantidadRequerida: item.cantidadRequerida })) : [{ utilId: "", cantidadRequerida: 1 }]);
 
@@ -321,7 +322,7 @@ export default function ViewListasUtiles() {
       return;
     }
     const listaItems = itemsForm.map(it => {
-      const utilObj = utiles.find(u => u.id === it.utilId);
+      const utilObj = materialesFormulario.find(u => u.id === it.utilId);
       return { utilId: it.utilId, utilNombre: utilObj?.nombre ?? "Material no encontrado", cantidadRequerida: it.cantidadRequerida };
     });
     if (listaItems.some(it => it.utilNombre === "Material no encontrado")) {
@@ -367,20 +368,11 @@ export default function ViewListasUtiles() {
 
 
 
-  const listasFiltradas = listas.filter(l =>
-    (!aniosEscolares.length || l.anioEscolar === anioConsulta) &&
-    (filtroNivel === "" || l.nivel === filtroNivel) &&
-    (rol !== "Profesora" || (l.nivel === nivelAsignado && l.grado === aulaAsignada)) &&
-    (rol !== "Auxiliar" || l.nivel === nivelAsignado)
-  );
-
-
-
   return (
 
-    <div className={`flex-1 p-8 bg-[#f0f4f8] ${mostrarModalCrear ? "overflow-hidden" : "overflow-y-auto"}`}>
+    <div className={`flex-1 p-4 md:p-8 bg-[#f0f4f8] ${mostrarModalCrear && puedeGestionar ? "overflow-hidden" : "overflow-y-auto"}`}>
 
-      <div inert={mostrarModalCrear} className="space-y-6">
+      <div inert={mostrarModalCrear && puedeGestionar} className="space-y-6">
 
 
       {mensajeExito && (
@@ -407,7 +399,7 @@ export default function ViewListasUtiles() {
 
           <div>
 
-            <h4 className="font-bold text-slate-800 text-sm">Año Escolar de Gestión: {anioConsulta}</h4>
+            <h4 className="font-bold text-slate-800 text-sm">Año escolar {anioConsulta}{soloLectura ? " · Solo lectura" : ""}</h4>
             {aniosEscolares.length > 0 && <select aria-label="Año de las listas" value={anioConsulta} onChange={e => setFiltroAnio(e.target.value)} className="mt-2 rounded-xl border p-2 text-sm">{aniosEscolares.map(a => <option key={a.id} value={a.anio}>{a.anio} · {a.estado}</option>)}</select>}
 
             <p className="text-[11px] text-slate-400 mt-0.5">Listas vigentes y cantidades estimadas por alumno matriculado</p>
@@ -419,15 +411,16 @@ export default function ViewListasUtiles() {
 
 
         <div className="flex flex-wrap items-center gap-3">
-          {!(rol === "Profesora" || rol === "Auxiliar") && (
+          {alcance.global && (
             <div className="flex items-center gap-2 bg-slate-50 border border-slate-200 rounded-xl px-3 py-1.5">
               <span className="text-xs font-bold text-slate-400">Nivel:</span>
               <select
+                aria-label="Nivel de las listas"
                 value={filtroNivel}
                 onChange={(e) => setFiltroNivel(e.target.value as "" | "Inicial" | "Primaria")}
                 className="text-xs font-semibold text-slate-600 bg-transparent border-none focus:ring-0 cursor-pointer p-0 pr-6"
               >
-                <option value="">Todos los niveles</option>
+                <option value="">Todos</option>
                 <option value="Inicial">Inicial</option>
                 <option value="Primaria">Primaria</option>
               </select>
@@ -476,7 +469,7 @@ export default function ViewListasUtiles() {
 
                   key={lista.id}
 
-                  onClick={() => setListaSeleccionada(lista)}
+                  onClick={() => setListaSeleccionadaId(lista.id)}
 
                   className={`w-full text-left p-4.5 rounded-2xl border transition-all duration-200 flex items-center justify-between ${
 
@@ -552,7 +545,9 @@ export default function ViewListasUtiles() {
 
             <div className="bg-white p-6 rounded-2xl border border-slate-150 text-center text-slate-400 text-xs font-bold">
 
-              <p>No hay listas definidas para este nivel.</p>
+              <p>{!alcance.global && !alcance.asignado
+                ? "No tienes una asignación para consultar listas en este año escolar."
+                : "No hay listas de útiles para este alcance en el año seleccionado."}</p>
               {puedeGestionar && (
                 <button type="button" onClick={handleAbrirCrear}
                   className="mt-3 rounded-xl bg-emerald-600 px-4 py-2 text-white hover:bg-emerald-700">
@@ -630,7 +625,7 @@ export default function ViewListasUtiles() {
 
                         eliminarListaUtil(listaSeleccionada.id);
 
-                        setListaSeleccionada(listas[0] || null);
+                        setListaSeleccionadaId(null);
 
                       }
 
@@ -804,7 +799,7 @@ export default function ViewListasUtiles() {
 
       {/* Modal: Crear / Modificar Lista */}
 
-      {mostrarModalCrear && (
+      {mostrarModalCrear && puedeGestionar && (
 
         <div className="fixed inset-0 z-50 flex items-center justify-center overflow-hidden overscroll-none bg-slate-900/40 p-2 backdrop-blur-xs sm:p-4">
 
@@ -997,7 +992,7 @@ export default function ViewListasUtiles() {
 
                         <UtilCombobox
 
-                          utiles={utiles}
+                          utiles={materialesFormulario}
 
                           value={item.utilId}
 

@@ -6,13 +6,20 @@ import { PGlite } from '@electric-sql/pglite';
 import { createElement, type ComponentType } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import ts from 'typescript';
+import { alcanceMateriales, asociacionesMateriales, listasDelAlcance, materialesVisibles, type NivelMateriales } from '../src/lib/alcanceMateriales.ts';
+import type { RolSIGUE } from '../src/lib/permisosRoles.ts';
+import type { ListaUtil, UtilEscolar } from '../src/types.ts';
+import type { Estudiante, Movimiento, Recepcion } from '../src/types.ts';
+import { filasRecepcion, filtrosIniciales, filasCsvRecepciones, filasPdfEntregas, movimientosDelReporte, permiteRegistrarRecepcion, resumenEntregas } from '../src/lib/alcanceRecepciones.ts';
+import type { Matricula } from '../src/lib/aniosEscolares.ts';
 import { grados, sugerirPromocion, validarEvaluacion } from '../src/lib/aniosEscolares.ts';
 
 const adminSub = '00000000-0000-4000-8000-000000000001';
 const secretariaSub = '00000000-0000-4000-8000-000000000002';
 const directoraSub = '00000000-0000-4000-8000-000000000003';
+const migracionMateriales = '20261201_02_alcance_materiales.sql';
 
-async function prepararBase() {
+async function prepararBase(aplicarMateriales = true) {
   const db = new PGlite();
   await db.exec(`
     create role anon; create role authenticated; create role authenticator;
@@ -55,7 +62,50 @@ async function prepararBase() {
       '20261201_01_regularizar_matriculas.sql',
     ].includes(f)).sort();
   for (const archivo of migraciones) await db.exec(await readFile(new URL(`../supabase/migrations/${archivo}`, import.meta.url), 'utf8'));
+  // Políticas SELECT informadas de producción. Los auxiliares SQL se modelan
+  // localmente con el alcance del perfil vigente descrito para esas políticas.
+  await db.exec(`alter table public.utiles enable row level security;
+    alter table public.listas_utiles enable row level security;
+    alter table public.estudiantes enable row level security;
+    create policy prueba_alta_estudiante on public.estudiantes for insert to authenticated
+      with check (public.sigue_rol_anios() in ('Administrador','Secretaria'));
+    create policy prueba_edicion_estudiante on public.estudiantes for update to authenticated
+      using (public.sigue_rol_anios()='Administrador') with check (public.sigue_rol_anios()='Administrador');
+    create function public.sigue_acceso_habilitado() returns boolean language sql stable as
+      $$ select public.sigue_rol_anios() in ('Administrador','Secretaria','Profesora','Auxiliar') $$;
+    create function public.puede_acceder_aula(text,text) returns boolean language sql stable security definer as
+      $$ select exists (select 1 from public.usuarios u where u.id=public.sigue_actor_anios() and (
+        u.rol in ('Administrador','Secretaria') or
+        (u.nivel_asignado=$1 and (u.rol='Auxiliar' or (u.rol='Profesora' and u.aula_asignada=$2)))
+      )) $$;
+    create policy sigue_lectura_por_rol on public.utiles for select to authenticated
+      using (public.sigue_acceso_habilitado());
+    create policy sigue_lectura_por_asignacion on public.listas_utiles for select to authenticated
+      using (public.puede_acceder_aula(nivel,grado));
+    create policy sigue_lectura_por_asignacion on public.estudiantes for select to authenticated
+      using (public.puede_acceder_aula(nivel,grado));
+    create policy prueba_restriccion_util on public.utiles as restrictive for select to authenticated
+      using (id <> 'restringido');
+    create policy prueba_restriccion_lista on public.listas_utiles as restrictive for select to authenticated
+      using (id <> 'lista-restringida');
+    create policy prueba_administracion_lista on public.listas_utiles for update to authenticated
+    using (public.sigue_rol_anios()='Administrador') with check (public.sigue_rol_anios()='Administrador');
+    create policy prueba_administracion_util on public.utiles for update to authenticated
+    using (public.sigue_rol_anios()='Administrador') with check (public.sigue_rol_anios()='Administrador');
+    create policy prueba_administracion_recepcion on public.recepciones for update to authenticated
+    using (public.sigue_rol_anios()='Administrador') with check (public.sigue_rol_anios()='Administrador')`);
+  if (aplicarMateriales) {
+    await aplicarMigracionMateriales(db);
+    await aplicarLecturaRecepciones(db);
+  }
   return db;
+}
+
+async function aplicarMigracionMateriales(db: PGlite) {
+  await db.exec(await readFile(new URL(`../supabase/migrations/${migracionMateriales}`, import.meta.url), 'utf8'));
+}
+async function aplicarLecturaRecepciones(db: PGlite) {
+  await db.exec(await readFile(new URL('../supabase/migrations/20261202_01_lectura_recepciones_por_matricula.sql', import.meta.url), 'utf8'));
 }
 
 async function identidad(db: PGlite, sub: string) {
@@ -139,6 +189,7 @@ test('La papelera del catálogo original pide confirmación y solo está disponi
   let aceptar = false;
   const app = {
     rolSesion: 'Administrador', idSesion: 'admin',
+    usuarioActivo: { id: 'admin' }, listas: [], asignacionesMateriales: [],
     utiles: [{ id: 'u1', nombre: 'Lapicero ficticio', stockActual: 0, stockMinimo: 0, categoria: 'Escritura',
       codigo: 'U1', ubicación: 'A1', unidadMedida: 'Unidad' }],
     eliminarUtil: async (id: string) => { eliminados.push(id); },
@@ -148,6 +199,8 @@ test('La papelera del catálogo original pide confirmación y solo está disponi
     '../lib/useSupabaseClerk': { useSupabaseClerk: () => ({}) },
     '../lib/supabaseClient': { supabase: {} },
     '../context/AppContext': { useApp: () => app },
+    '../context/ConsultaAnualContext': { useConsultaAnual: () => ({ seleccionado: null }) },
+    '../lib/alcanceMateriales': { alcanceMateriales, asociacionesMateriales, listasDelAlcance, materialesVisibles },
     './SelectorUnidadMedida': { default: () => null },
   };
   const exports = { default: () => undefined as unknown };
@@ -199,6 +252,487 @@ test('Sugerencias individuales de todos los grados y evaluación física', () =>
   assert.equal(sugerirPromocion('Primaria','3 años'), null);
   assert.equal(validarEvaluacion(20,[15,3,0,2,0]), true);
   for (const cantidades of [[15,3,0,3,0],[-1,21,0,0,0],[1.5,18.5,0,0,0],[20,0,0,0]]) assert.equal(validarEvaluacion(20,cantidades), false);
+});
+
+test('Recepción mantiene los permisos de escritura del perfil vigente', () => {
+  const perfil = { nivel_asignado: 'Inicial', aula_asignada: '3 años' };
+  assert.equal(permiteRegistrarRecepcion('Auxiliar', perfil, 'Inicial', '5 años'), true);
+  assert.equal(permiteRegistrarRecepcion('Auxiliar', perfil, 'Primaria', '2do Grado'), false);
+  assert.equal(permiteRegistrarRecepcion('Profesora', perfil, 'Inicial', '3 años'), true);
+  assert.equal(permiteRegistrarRecepcion('Profesora', perfil, 'Inicial', '4 años'), false);
+  assert.equal(permiteRegistrarRecepcion('Profesora', undefined, 'Inicial', '3 años'), false);
+  assert.equal(permiteRegistrarRecepcion('Secretaria', undefined, 'Primaria', '2do Grado'), true);
+});
+
+test('Los filtros de recepción conservan la matrícula histórica y comparten conteos y datos de exportación', () => {
+  const periodo = { id: '2026', anio: 2026, estado: 'Cerrado' } as const;
+  const matriculas: Matricula[] = [
+    { id: 'mi3', anio_id: '2026', estudiante_id: 'a', nivel: 'Inicial', grado: '3 años' },
+    { id: 'mi4', anio_id: '2026', estudiante_id: 'b', nivel: 'Inicial', grado: '4 años' },
+    { id: 'mp2', anio_id: '2026', estudiante_id: 'c', nivel: 'Primaria', grado: '2do Grado' },
+    { id: 'otra', anio_id: '2027', estudiante_id: 'a', nivel: 'Primaria', grado: '6to Grado' },
+  ];
+  const fichas = [{ id: 'a', nombres: 'Ana', apellidos: 'Díaz', nivel: 'Primaria', grado: '6to Grado', estado: 'Inactivo' }] as Estudiante[];
+  const listas = matriculas.slice(0, 3).map(m => ({
+    id: m.id, anioEscolar: '2026', nivel: m.nivel, grado: m.grado,
+    items: [{ utilId: 'compartido', utilNombre: 'Papel', cantidadRequerida: 5 }],
+  }));
+  const recepciones = [
+    { id: 'r1', matricula_id: 'mi3', anio_id: '2026', estudianteId: 'a', estudianteNombre: 'Ana Díaz', grado: '6to Grado',
+      estado: 'Incompleto', items: [{ utilId: 'compartido', utilNombre: 'Papel', cantidadEsperada: 2, cantidadEntregada: 1 }] },
+    { id: 'r2', matricula_id: 'otra', anio_id: '2027', estudianteId: 'a', estado: 'Completo', items: [] },
+  ] as Recepcion[];
+  function consultar(rol: RolSIGUE, nivel: NivelMateriales, grado: string, filtros = filtrosIniciales) {
+    const alcance = alcanceMateriales(rol, periodo, [{ anio_id: periodo.id, nivel, grado }], {
+      nivel_asignado: 'Primaria', aula_asignada: '6to Grado',
+    });
+    return filasRecepcion(periodo.id, rol, alcance, filtros, matriculas, recepciones, fichas, listas);
+  }
+  for (const rol of ['Administrador', 'Directora', 'Secretaria'] as const) {
+    assert.deepEqual(resumenEntregas(consultar(rol, 'Inicial', '3 años')), { Completo: 0, Incompleto: 1, Pendiente: 2, 'Sin lista': 0 });
+    const pendientes = consultar(rol, 'Inicial', '3 años', { nivel: 'Inicial', grado: '4 años', estado: 'Pendiente' });
+    assert.deepEqual(pendientes.map(f => f.id), ['mi4']);
+    assert.equal(pendientes[0].recepcion, undefined);
+  }
+  const profesora = consultar('Profesora', 'Inicial', '3 años');
+  assert.deepEqual(filasCsvRecepciones(profesora, 2026), [['2026', 'Ana Díaz', 'Inicial', '3 años', 'Incompleto']]);
+  assert.deepEqual(filasPdfEntregas(profesora), [['Ana Díaz', 'No registrado', 'Inicial', '3 años', 'Sin entrega', 'Incompleto']]);
+  assert.equal(profesora[0].utiles[0].faltan, 1);
+  assert.deepEqual(consultar('Auxiliar', 'Inicial', '3 años').map(f => f.id), ['mi3', 'mi4']);
+  assert.deepEqual(consultar('Auxiliar', 'Primaria', '2do Grado').map(f => f.id), ['mp2']);
+  const movimientos = [
+    { id: 'm1', anio_id: '2026', tipo: 'Entrada', motivo: 'Recepción de útiles · matrícula mi3' },
+    { id: 'm2', anio_id: '2026', tipo: 'Entrada', motivo: 'Recepción de útiles · matrícula mp2' },
+    { id: 'm3', anio_id: '2026', tipo: 'Salida', motivo: 'Inventario institucional' },
+    { id: 'm4', anio_id: '2027', tipo: 'Entrada', motivo: 'Recepción de útiles · matrícula mi3' },
+  ] as Movimiento[];
+  assert.deepEqual(movimientosDelReporte(movimientos, '2026', profesora, false).map(m => m.id), ['m1']);
+  assert.deepEqual(movimientosDelReporte(movimientos, '2026', profesora, true).map(m => m.id), ['m1', 'm2', 'm3']);
+});
+
+test('Catálogo y listas filtran por rol, nivel y año sin duplicar materiales compartidos', () => {
+  const activo = { id: 'actual', anio: 2026, estado: 'Activo' } as const;
+  const cerrado = { id: 'anterior', anio: 2025, estado: 'Cerrado' } as const;
+  const inicial = { nivel_asignado: 'Inicial', aula_asignada: '3 años' };
+  const primaria = { nivel_asignado: 'Primaria', aula_asignada: '2do Grado' };
+  const listas: ListaUtil[] = [];
+  function agregar(anio: number, nivel: NivelMateriales, grado: string, ...ids: string[]) {
+    listas.push({ id: `l${listas.length}`, nivel, grado, anioEscolar: String(anio),
+      items: ids.map(utilId => ({ utilId, utilNombre: utilId, cantidadRequerida: 1 })) });
+  }
+  agregar(2026, 'Inicial', '3 años', 'compartido', 'i3');
+  agregar(2026, 'Inicial', '4 años', 'i4');
+  agregar(2026, 'Inicial', '5 años', 'compartido', 'i5');
+  agregar(2026, 'Primaria', '2do Grado', 'compartido', 'p2');
+  agregar(2026, 'Primaria', '6to Grado', 'p6');
+  agregar(2025, 'Inicial', '4 años', 'histórico');
+  const catalogo = ['compartido','i3','i4','i5','p2','p6','histórico','sin lista']
+    .map(id => ({ id }) as UtilEscolar);
+  function productos(rol: RolSIGUE, filtro: NivelMateriales | '' = '', periodo = activo as typeof activo | typeof cerrado,
+    perfil = inicial, asignaciones: Parameters<typeof alcanceMateriales>[2] = []) {
+    const alcance = alcanceMateriales(rol, periodo, asignaciones, perfil);
+    const asociaciones = asociacionesMateriales(listasDelAlcance(listas, String(periodo.anio), rol, alcance, filtro));
+    return materialesVisibles(catalogo, asociaciones, alcance.global && !filtro).map(u => u.id);
+  }
+  for (const rol of ['Administrador','Directora','Secretaria'] as const) {
+    assert.deepEqual(productos(rol), catalogo.map(u => u.id));
+    assert.deepEqual(productos(rol, 'Inicial'), ['compartido','i3','i4','i5']);
+    assert.deepEqual(productos(rol, 'Primaria'), ['compartido','p2','p6']);
+    assert.deepEqual(productos(rol, 'Inicial', cerrado), ['histórico']);
+  }
+  assert.deepEqual(productos('Profesora'), ['compartido','i3']);
+  assert.deepEqual(productos('Profesora', '', activo, primaria), ['compartido','p2']);
+  assert.deepEqual(productos('Auxiliar'), ['compartido','i3','i4','i5']);
+  assert.deepEqual(productos('Auxiliar', '', activo, primaria), ['compartido','p2','p6']);
+  assert.deepEqual(productos('Profesora', '', activo, inicial, [{ anio_id: activo.id, nivel: 'Primaria', grado: '2do Grado' }]), ['compartido','p2']);
+  assert.deepEqual(productos('Profesora', '', cerrado), []);
+  assert.deepEqual(productos('Auxiliar', '', cerrado), []);
+  assert.deepEqual(productos('Profesora', '', cerrado, primaria, [{ anio_id: cerrado.id, nivel: 'Inicial', grado: '4 años' }]), ['histórico']);
+});
+
+test('PostgreSQL restringe la lectura directa y la vinculación de materiales por alcance', async t => {
+  const db = await prepararBase(false);
+  t.after(() => db.close());
+  // Políticas de escritura de la base de prueba. La migración sólo agrega alcance de lectura.
+  await db.exec(`
+    create policy prueba_alta on public.utiles for insert to authenticated with check (public.sigue_rol_anios()='Profesora');
+    create policy prueba_lista on public.listas_utiles for insert to authenticated with check (public.sigue_rol_anios()='Profesora');
+    create policy prueba_edicion on public.listas_utiles for update to authenticated
+      using (public.sigue_rol_anios()='Profesora') with check (public.sigue_rol_anios()='Profesora');
+    insert into public.utiles(id,nombre,"stockActual","stockMinimo") values
+      ('i4','Papel',0,0),('p2','Regla',0,0),('hist','Histórico',0,0),('libre','Sin lista',0,0);
+    insert into public.listas_utiles values
+      ('i4','2026','Inicial','4 años','[{"utilId":"i4"},{"utilId":"u1"}]'),
+      ('p2','2026','Primaria','2do Grado','[{"utilId":"p2"},{"utilId":"u1"}]'),
+      ('hist','2025','Inicial','5 años','[{"utilId":"hist"}]');
+  `);
+  await identidad(db, adminSub);
+  const activo = (await operar(db, 'crear', { anio: 2026, fecha_inicio: '2026-03-01', fecha_fin: '2026-12-20' })).id!;
+  await operar(db, 'activar', { anio_id: activo, confirmado: true });
+  const anterior = (await operar(db, 'crear', { anio: 2025, fecha_inicio: '2025-03-01', fecha_fin: '2025-12-20' })).id!;
+  await operar(db, 'asignar_personal', { anio_id: anterior, usuario_id: 'docente', nivel: 'Inicial', grado: '5 años' });
+  await operar(db, 'asignar_personal', { anio_id: anterior, usuario_id: 'auxiliar', nivel: 'Primaria', grado: '2do Grado' });
+  await db.exec('reset role');
+  await db.exec("update public.anios_escolares set estado='Cerrado', cerrado_en=now(), cerrado_por='admin' where anio=2025");
+  await identidad(db, 'user_docente');
+  assert.equal(await escalar(db, "select count(*)::int from public.listas_utiles where id='hist'"), 0);
+  assert.equal(await escalar(db, 'select count(*)::int from public.asignaciones_personal_anuales'), 0);
+  await db.exec('reset role');
+  await aplicarMigracionMateriales(db);
+  const productos = () => escalar(db, 'select array_agg(id order by id) from public.utiles');
+  const listas = () => escalar(db, 'select array_agg(id order by id) from public.listas_utiles');
+  for (const sujeto of [adminSub, directoraSub, secretariaSub]) {
+    await identidad(db, sujeto);
+    assert.deepEqual(await productos(), ['hist','i4','libre','p2','u1']);
+    assert.deepEqual(await listas(), ['hist','i4','l1','p2']);
+  }
+  await identidad(db, 'user_docente');
+  assert.deepEqual(await productos(), ['hist','u1']);
+  assert.deepEqual(await listas(), ['hist','l1']);
+  assert.equal(await escalar(db, "select public.sigue_puede_leer_util_materiales('hist', null)"), false);
+  assert.equal(await escalar(db, "select public.sigue_puede_leer_util_materiales('hist', '2026')"), false);
+  assert.equal(await escalar(db, "select public.sigue_puede_leer_util_materiales('hist', '2025')"), true);
+  assert.equal(await escalar(db, "select public.sigue_puede_leer_util_materiales('u1', '2026')"), true);
+  assert.equal(await escalar(db, 'select count(*)::int from public.asignaciones_personal_anuales'), 1);
+  assert.equal(await escalar(db, "select count(*)::int from public.asignaciones_personal_anuales where usuario_id='auxiliar'"), 0);
+  await assert.rejects(db.exec("update public.listas_utiles set items='[]' where id='hist'"), /cerrado/);
+  await assert.rejects(db.exec(`update public.listas_utiles set items='[{"utilId":"p2"}]' where id='l1'`), /fuera de su asignación/);
+  await db.exec(`insert into public.utiles(id,nombre,"stockActual","stockMinimo",alta_docente_por)
+    values ('nuevo','Material nuevo',0,0,'auxiliar')`);
+  assert.equal(await escalar(db, "select alta_docente_por from public.utiles where id='nuevo'"), 'docente');
+  await assert.rejects(db.exec(`insert into public.listas_utiles values
+    ('fuera','2026','Primaria','1er Grado','[{"utilId":"nuevo"}]')`), /fuera de su asignación/);
+  await db.exec(`update public.listas_utiles set items='[{"utilId":"u1"},{"utilId":"nuevo"}]' where id='l1'`);
+  await identidad(db, 'user_auxiliar');
+  assert.equal(await escalar(db, "select usuario_id from public.asignaciones_personal_anuales"), 'auxiliar');
+  assert.deepEqual(await productos(), ['i4','nuevo','u1']);
+  assert.deepEqual(await listas(), ['i4','l1']);
+  await db.exec('reset role');
+  await db.query("insert into public.asignaciones_personal_anuales(anio_id,usuario_id,nivel,grado,responsable) values($1,'auxiliar','Primaria','2do Grado','admin')", [activo]);
+  await identidad(db, 'user_auxiliar');
+  assert.deepEqual(await productos(), ['p2','u1']);
+  assert.deepEqual(await listas(), ['p2']);
+});
+
+test('La migración conserva políticas previas y aborta si falta una política base', async t => {
+  const db = await prepararBase(false);
+  t.after(() => db.close());
+  await db.exec('drop policy sigue_lectura_por_rol on public.utiles');
+  await assert.rejects(aplicarMigracionMateriales(db), /política base de lectura con RLS en public.utiles/);
+  await db.exec('rollback');
+  assert.equal(await escalar(db, "select to_regprocedure('public.sigue_puede_leer_catalogo_materiales(text)')"), null);
+});
+
+test('El diagnóstico de publicación es de solo lectura y distingue las dos etapas', async t => {
+  const db = await prepararBase(false);
+  t.after(() => db.close());
+  await db.exec(await readFile(new URL('./fixtures/autorizacionStockRecepcion.sql', import.meta.url), 'utf8'));
+  const sql = await readFile(new URL('../supabase/validacion_publicacion_filtros.sql', import.meta.url), 'utf8');
+  async function comprobar() {
+    const resultados = await db.exec(sql);
+    const filas = resultados.flatMap(r => r.rows) as { objeto: string; detalle: Record<string, unknown> }[];
+    return new Map(filas.map(f => [f.objeto, f.detalle] as const));
+  }
+  const antes = await comprobar();
+  assert.equal(antes.get('momento')?.solo_lectura, 'on');
+  assert.equal(antes.get('sigue_privado.autorizacion_stock_recepcion')?.existe, true);
+  assert.match(String(antes.get('public.listas_utiles.sigue_lectura_por_asignacion')?.restaurar_using), /ALTER POLICY/);
+  await aplicarMigracionMateriales(db);
+  const materiales = await comprobar();
+  assert.ok(materiales.has('public.utiles.alcance_utiles_materiales'));
+  assert.ok(!materiales.has('public.recepciones.sigue_limitar_recepcion_por_matricula'));
+  await aplicarLecturaRecepciones(db);
+  const recepciones = await comprobar();
+  assert.ok(recepciones.has('public.recepciones.sigue_limitar_recepcion_por_matricula'));
+  for (const objeto of ['filas_y_stock', 'public.utiles.proteger_stock_utiles']) {
+    assert.ok(antes.has(objeto));
+    assert.deepEqual(materiales.get(objeto), antes.get(objeto));
+    assert.deepEqual(recepciones.get(objeto), antes.get(objeto));
+  }
+  const rpc = [...antes.keys()].find(k => k.startsWith('public / sigue_guardar_recepcion_anual('));
+  assert.ok(rpc);
+  assert.deepEqual(recepciones.get(rpc), antes.get(rpc));
+});
+
+test('La reversión restaura políticas y conserva datos, RPC de recepción y Eliminar', async t => {
+  const db = await prepararBase(false);
+  t.after(() => db.close());
+  const ruta = (archivo: string) => new URL(`../supabase/${archivo}`, import.meta.url);
+  const reversion = await readFile(ruta('reversion_publicacion_filtros.sql'), 'utf8');
+  const volver = (etapa: 'ambas' | 'recepciones' | 'materiales') =>
+    db.exec(reversion.replace("= 'ambas';", `= '${etapa}';`));
+  await db.exec(`alter table public.recepciones enable row level security;
+    create policy sigue_lectura_por_asignacion on public.recepciones for select to authenticated
+      using (public.puede_acceder_aula(nivel,grado));`);
+  const ddlProduccion = process.env.SIGUE_DDL_REVERSION_PRUEBA;
+  if (ddlProduccion) {
+    await db.exec(await readFile(ddlProduccion, 'utf8'));
+  } else {
+    // En CI se usa el modelo local. Durante la validación se puede cargar
+    // el DDL exportado, sin depender del CSV ni conectarse a producción.
+    const originales = reversion.match(/ALTER POLICY [\s\S]*?;/g);
+    assert.equal(originales?.length, 4);
+    await db.exec(originales!.join('\n'));
+    await db.exec(await readFile(new URL('./fixtures/autorizacionStockRecepcion.sql', import.meta.url), 'utf8'));
+    await db.exec(await readFile(ruta('migrations/20261202_02_eliminar_util_sin_dependencias.sql'), 'utf8'));
+  }
+  await identidad(db, adminSub);
+  const anio = (await operar(db, 'crear', { anio: 2026, fecha_inicio: '2026-03-01', fecha_fin: '2026-12-20' })).id!;
+  await operar(db, 'matricular', { anio_id: anio, estudiante_id: 'e1', nivel: 'Inicial', grado: '3 años' });
+  await operar(db, 'activar', { anio_id: anio, confirmado: true });
+  await db.query(`select public.sigue_guardar_recepcion_anual('e1','{"u1":1}'::jsonb)`);
+  await db.exec('reset role');
+  const politicas = () => escalar(db, `select jsonb_agg(to_jsonb(p) order by tablename, policyname)
+    from pg_policies p where schemaname='public'`);
+  const funcionesProtegidas = () => escalar(db, `select jsonb_agg(jsonb_build_array(pg_get_functiondef(p.oid),p.proacl) order by p.proname)
+    from pg_proc p join pg_namespace n on n.oid=p.pronamespace where n.nspname='public'
+      and p.proname in ('sigue_guardar_recepcion_anual','proteger_stock_utiles','sigue_eliminar_util','sigue_validar_eliminacion_util')`);
+  const triggers = () => escalar(db, `select jsonb_agg(jsonb_build_array(pg_get_triggerdef(t.oid), t.tgenabled) order by t.tgrelid, t.tgname)
+    from pg_trigger t where not t.tgisinternal`);
+  const fichas = () => escalar(db, `select jsonb_build_array(
+    (select jsonb_agg(to_jsonb(e) order by id) from public.estudiantes e),
+    (select jsonb_agg(to_jsonb(m) order by id) from public.matriculas m),
+    (select jsonb_agg(to_jsonb(r) order by id) from public.recepciones r),
+    (select jsonb_agg(to_jsonb(m) order by id) from public.movimientos m),
+    (select jsonb_object_agg(id,"stockActual") from public.utiles))`);
+  const base = [await politicas(), await funcionesProtegidas(), await triggers(), await fichas()];
+  await aplicarMigracionMateriales(db);
+  const politicasMateriales = await politicas();
+  await aplicarLecturaRecepciones(db);
+  await assert.rejects(volver('materiales'), /Revierta primero/);
+  await db.exec('rollback');
+  await db.exec(`alter table public.utiles disable trigger sigue_registrar_alta_docente;
+    update public.utiles set alta_docente_por='docente' where id='u1';
+    alter table public.utiles enable trigger sigue_registrar_alta_docente;`);
+  await volver('recepciones');
+  assert.deepEqual(await politicas(), politicasMateriales);
+  await volver('materiales');
+  assert.deepEqual([await politicas(), await funcionesProtegidas(), await triggers(), await fichas()], base);
+  assert.equal(await escalar(db, "select alta_docente_por from public.utiles where id='u1'"), 'docente');
+  assert.equal(await escalar(db, "select to_regprocedure('public.sigue_nombres_matriculas(uuid)')"), null);
+  assert.equal(await escalar(db, "select to_regprocedure('public.sigue_puede_leer_catalogo_materiales(text)')"), null);
+  const verificacion = await readFile(ruta('verificar_acceso_publicacion_filtros.sql'), 'utf8');
+  const sinSesion = (await db.exec(verificacion)).flatMap(r => r.rows) as { fuente: string | null }[];
+  assert.deepEqual(sinSesion.map(r => r.fuente), [null]);
+  await identidad(db, 'user_auxiliar');
+  const conSesion = (await db.exec(verificacion)).flatMap(r => r.rows) as { fuente: string; grado: string }[];
+  assert.ok(conSesion.some(r => r.fuente === 'recepciones' && r.grado === '3 años'));
+  await db.exec('reset role');
+  await aplicarMigracionMateriales(db);
+  await aplicarLecturaRecepciones(db);
+  await volver('ambas');
+  assert.deepEqual([await politicas(), await funcionesProtegidas(), await triggers(), await fichas()], base);
+});
+
+test('Una Profesora crea la primera lista y la edita sin cambiar stock ni ampliar acceso', async t => {
+  const db = await prepararBase();
+  t.after(() => db.close());
+  await db.exec(`
+    create policy prueba_alta_docente on public.utiles for insert to authenticated with check (public.sigue_rol_anios()='Profesora');
+    create policy prueba_creacion_docente on public.listas_utiles for insert to authenticated with check (public.sigue_rol_anios()='Profesora');
+    create policy prueba_edicion_docente on public.listas_utiles for update to authenticated
+      using (public.sigue_rol_anios()='Profesora') with check (public.sigue_rol_anios()='Profesora');
+    insert into public.utiles values ('p2','Regla',0,0), ('solo-lista-restringida','Oculto',0,0), ('restringido','Oculto',0,0);
+    insert into public.listas_utiles values
+      ('lista-restringida','2026','Inicial','4 años','[{"utilId":"solo-lista-restringida"}]'),
+      ('p2','2026','Primaria','2do Grado','[{"utilId":"p2"}]');
+  `);
+  await identidad(db, adminSub);
+  const anio = (await operar(db, 'crear', { anio: 2026, fecha_inicio: '2026-03-01', fecha_fin: '2026-12-20' })).id!;
+  await operar(db, 'activar', { anio_id: anio, confirmado: true });
+  await db.exec('reset role');
+  await db.exec("update public.usuarios set aula_asignada='5 años' where id='docente'");
+  await identidad(db, 'user_auxiliar');
+  assert.equal(await escalar(db, "select count(*)::int from public.utiles where id='solo-lista-restringida'"), 0);
+  await identidad(db, directoraSub);
+  assert.equal(await escalar(db, "select count(*)::int from public.utiles where id='restringido'"), 0);
+
+  await identidad(db, 'user_docente');
+  await db.exec(`insert into public.utiles(id,nombre,"stockActual","stockMinimo",alta_docente_nivel,alta_docente_grado)
+    values ('nuevo','Útil nuevo',0,0,'Primaria','2do Grado')`);
+  assert.equal(await escalar(db, "select alta_docente_grado from public.utiles where id='nuevo'"), '5 años');
+  await assert.rejects(db.exec(`insert into public.listas_utiles values ('i5','2026','Inicial','5 años','[{"utilId":"p2"}]')`), /materiales fuera/);
+  await assert.rejects(db.exec(`insert into public.listas_utiles values ('i5','2026','Inicial','5 años',null)`), /deben ser un arreglo/);
+  assert.equal(await escalar(db, `insert into public.listas_utiles values
+    ('i5','2026','Inicial','5 años','[{"utilId":"nuevo","cantidadRequerida":1}]') returning id`), 'i5');
+  assert.equal(await escalar(db, `update public.listas_utiles
+    set items='[{"utilId":"nuevo","cantidadRequerida":2}]' where id='i5' returning id`), 'i5');
+  await assert.rejects(db.exec(`update public.listas_utiles set items='[{"utilId":"inexistente"}]' where id='i5'`), /materiales fuera/);
+  await assert.rejects(db.exec(`update public.listas_utiles set grado='1er Grado',nivel='Primaria' where id='i5'`), /Lista fuera/);
+  assert.equal(await escalar(db, `with cambios as (update public.utiles set "stockActual"=50 where id='nuevo' returning id)
+    select count(*)::int from cambios`), 0);
+  await db.exec(`insert into public.utiles(id,nombre,"stockActual","stockMinimo") values ('borrador','Borrador',0,0)`);
+  await db.exec('reset role');
+  await db.exec("update public.usuarios set aula_asignada='3 años' where id='docente'");
+  await identidad(db, 'user_docente');
+  assert.equal(await escalar(db, "select count(*)::int from public.utiles where id='borrador'"), 0);
+});
+
+test('Recepción conserva su lista registrada, movimientos y stock aunque cambie el catálogo visible', async t => {
+  const db = await prepararBase(false);
+  t.after(() => db.close());
+  const definicionRecepcion = "select pg_get_functiondef('public.sigue_guardar_recepcion_anual(text,jsonb,text,text,text)'::regprocedure)";
+  const antes = await escalar(db, definicionRecepcion);
+  await aplicarMigracionMateriales(db);
+  await aplicarLecturaRecepciones(db);
+  assert.equal(await escalar(db, definicionRecepcion), antes);
+
+  await identidad(db, adminSub);
+  const anio = (await operar(db, 'crear', { anio: 2026, fecha_inicio: '2026-03-01', fecha_fin: '2026-12-20' })).id!;
+  await operar(db, 'matricular', { anio_id: anio, estudiante_id: 'e1', nivel: 'Inicial', grado: '3 años' });
+  await operar(db, 'matricular', { anio_id: anio, estudiante_id: 'e2', nivel: 'Primaria', grado: '2do Grado' });
+  await operar(db, 'activar', { anio_id: anio, confirmado: true });
+  const recibir = (estudiante: string, cantidades: string) =>
+    db.query('select public.sigue_guardar_recepcion_anual($1,$2::jsonb)', [estudiante, cantidades]);
+
+  await identidad(db, 'user_docente');
+  await recibir('e1', '{"u1":1}');
+  await assert.rejects(recibir('e2', '{"u1":1}'), /fuera de su nivel o aula/);
+  await identidad(db, adminSub);
+  await db.exec("update public.listas_utiles set items='[]' where id='l1'");
+  await identidad(db, 'user_auxiliar');
+  assert.equal(await escalar(db, "select count(*)::int from public.utiles where id='u1'"), 0);
+  await recibir('e1', '{"u1":3}');
+  await recibir('e1', '{"u1":3}');
+  await assert.rejects(recibir('e1', '{"u1":4}'), /fuera de rango/);
+
+  await identidad(db, secretariaSub);
+  assert.equal(await escalar(db, 'select "stockActual" from public.utiles where id=\'u1\''), 23);
+  assert.equal(await escalar(db, "select estado from public.recepciones where \"estudianteId\"='e1'"), 'Completo');
+  assert.equal(await escalar(db, 'select count(*)::int from public.movimientos'), 2);
+  assert.equal(await escalar(db, 'select sum(cantidad)::int from public.movimientos'), 3);
+});
+
+test('Validación aislada de todos los grados con autorización temporal de stock', async t => {
+  const db = await prepararBase(false);
+  t.after(() => db.close());
+  const ddlLocal = process.env.SIGUE_DDL_RECEPCION_PRUEBA;
+  await db.exec(await readFile(ddlLocal ?? new URL('./fixtures/autorizacionStockRecepcion.sql', import.meta.url), 'utf8'));
+  const definicionesRecepcion = () => escalar(db, `select jsonb_agg(pg_get_functiondef(p.oid) order by p.proname)
+    from pg_proc p join pg_namespace n on n.oid=p.pronamespace
+    where n.nspname='public' and p.proname in ('sigue_guardar_recepcion_anual','proteger_stock_utiles')`);
+  await db.exec(`
+    alter table public.estudiantes enable row level security;
+    create policy prueba_lectura_estudiante on public.estudiantes for select to authenticated
+      using (public.puede_acceder_aula(nivel,grado));
+    alter table public.recepciones enable row level security;
+    create policy prueba_recepciones_por_aula on public.recepciones for select to authenticated
+      using (public.puede_acceder_aula(nivel,grado));
+  `);
+  await identidad(db, adminSub);
+  const anio = (await operar(db,'crear',{ anio:2026, fecha_inicio:'2026-03-01', fecha_fin:'2026-12-20' })).id!;
+  for (const [i, grado] of grados.entries()) {
+    await operar(db,'matricular',{ anio_id:anio, estudiante_id:`e${i + 1}`, nivel:i < 3 ? 'Inicial' : 'Primaria', grado });
+  }
+  await operar(db,'activar',{ anio_id:anio, confirmado:true });
+  await db.exec('reset role');
+  for (const [i, grado] of grados.entries()) {
+    const producto = `u${i + 1}`;
+    await db.query('update public.estudiantes set nivel=$1,grado=$2 where id=$3', [i < 3 ? 'Inicial' : 'Primaria', grado, `e${i + 1}`]);
+    if (i === 0) continue;
+    await db.query('insert into public.utiles values ($1,$2,20,5)', [producto, `Útil ficticio ${i + 1}`]);
+    await db.query("insert into public.listas_utiles values ($1,'2026',$2,$3,$4::jsonb)",
+      [`l${i + 1}`, i < 3 ? 'Inicial' : 'Primaria', grado, JSON.stringify([{ utilId: producto, cantidadRequerida: 3 }])]);
+  }
+  const instantanea = () => escalar(db, `select jsonb_build_object(
+    'matriculas',(select jsonb_agg(to_jsonb(m) order by id) from public.matriculas m),
+    'recepciones',(select jsonb_agg(to_jsonb(r) order by id) from public.recepciones r),
+    'movimientos',(select jsonb_agg(to_jsonb(m) order by id) from public.movimientos m),
+    'stock',(select jsonb_object_agg(id,"stockActual") from public.utiles))`);
+  await identidad(db, adminSub);
+  await db.query("select public.sigue_guardar_recepcion_anual('e1','{\"u1\":0}'::jsonb)");
+  await db.exec('reset role');
+  const antes = await instantanea();
+  const ddlAntes = await definicionesRecepcion();
+  await aplicarMigracionMateriales(db);
+  await aplicarLecturaRecepciones(db);
+  assert.deepEqual(await instantanea(), antes);
+  assert.deepEqual(await definicionesRecepcion(), ddlAntes);
+
+  const recibir = (i: number, cantidad: number) => db.query(
+    'select public.sigue_guardar_recepcion_anual($1,$2::jsonb)', [`e${i}`, JSON.stringify({ [`u${i}`]: cantidad })]);
+  for (const [nivel, desde, hasta, ajeno] of [['Inicial',1,3,4], ['Primaria',4,9,1]] as const) {
+    await db.exec('reset role');
+    await db.query("update public.usuarios set nivel_asignado=$1,aula_asignada=null where id='auxiliar'", [nivel]);
+    await identidad(db, 'user_auxiliar');
+    assert.equal(await escalar(db, 'select count(*)::int from public.utiles'), hasta - desde + 1);
+    assert.equal(await escalar(db, 'select count(*)::int from public.listas_utiles'), hasta - desde + 1);
+    await assert.rejects(recibir(ajeno, 1), /fuera de[l ]+(su )?nivel o aula/);
+    for (let i = desde; i <= hasta; i++) await recibir(i, 1);
+    assert.equal(await escalar(db, 'select count(*)::int from public.recepciones'), hasta - desde + 1);
+  }
+  await assert.rejects(db.exec('select * from sigue_privado.autorizacion_stock_recepcion'), /permission denied/);
+  await db.exec('reset role');
+  // El dueño de la base de prueba evita RLS para comprobar el trigger con el JWT anterior.
+  await assert.rejects(db.exec('update public.utiles set "stockActual"=99 where id=\'u4\''), /falta autorización temporal|Solo una recepción validada/);
+  assert.equal(await escalar(db, 'select count(*)::int from sigue_privado.autorizacion_stock_recepcion'), 0);
+  await identidad(db, 'user_auxiliar');
+  await recibir(4, 1);
+  await assert.rejects(recibir(4, 4), /fuera de rango/);
+  await identidad(db, 'user_docente');
+  for (const tabla of ['estudiantes','utiles','listas_utiles','recepciones']) {
+    assert.equal(await escalar(db, `select count(*)::int from public.${tabla}`), 1);
+  }
+  for (const sujeto of [adminSub, directoraSub, secretariaSub]) {
+    await identidad(db, sujeto);
+    for (const tabla of ['utiles','listas_utiles','recepciones','movimientos']) {
+      assert.equal(await escalar(db, `select count(*)::int from public.${tabla}`), 9);
+    }
+    assert.equal(await escalar(db, 'select sum("stockActual")::int from public.utiles'), 189);
+  }
+  await db.exec('reset role');
+  assert.equal(await escalar(db, 'select count(*)::int from sigue_privado.autorizacion_stock_recepcion'), 0);
+});
+
+test('RLS de recepciones limita lecturas directas por matrícula y permite el alcance histórico', async t => {
+  const db = await prepararBase(false);
+  t.after(() => db.close());
+  await db.exec(`
+    alter table public.recepciones enable row level security;
+    create policy previa_amplia on public.recepciones for select to authenticated using (true);
+    insert into public.listas_utiles values
+      ('primaria','2026','Primaria','2do Grado','[{"utilId":"u1","utilNombre":"Cuadernos","cantidadRequerida":3}]');
+  `);
+  await identidad(db, adminSub);
+  const activo = (await operar(db, 'crear', { anio: 2026, fecha_inicio: '2026-03-01', fecha_fin: '2026-12-20' })).id!;
+  await operar(db, 'matricular', { anio_id: activo, estudiante_id: 'e1', nivel: 'Inicial', grado: '3 años' });
+  await operar(db, 'matricular', { anio_id: activo, estudiante_id: 'e2', nivel: 'Primaria', grado: '2do Grado' });
+  await operar(db, 'activar', { anio_id: activo, confirmado: true });
+  for (const estudiante of ['e1', 'e2']) {
+    await db.query("select public.sigue_guardar_recepcion_anual($1,'{\"u1\":1}'::jsonb)", [estudiante]);
+  }
+  const historico = (await operar(db, 'crear', { anio: 2025, fecha_inicio: '2025-03-01', fecha_fin: '2025-12-20' })).id!;
+  await operar(db, 'matricular', { anio_id: historico, estudiante_id: 'e3', nivel: 'Inicial', grado: '5 años' });
+  await operar(db, 'asignar_personal', { anio_id: historico, usuario_id: 'docente', nivel: 'Inicial', grado: '5 años' });
+  await db.exec('reset role');
+  // Reconstruye la recepción de prueba mientras su período está activo.
+  await db.exec(`
+    update public.anios_escolares set estado='En preparación' where anio=2026;
+    update public.anios_escolares set estado='Activo' where anio=2025;
+    insert into public.recepciones(id,"estudianteId",matricula_id,anio_id,items)
+      select 'historica','e3',m.id,m.anio_id,'[]'::jsonb from public.matriculas m where m.estudiante_id='e3';
+    update public.anios_escolares set estado='Cerrado', cerrado_en=now(), cerrado_por='admin' where anio=2025;
+    update public.anios_escolares set estado='Activo' where anio=2026;
+  `);
+  await aplicarMigracionMateriales(db);
+  await aplicarLecturaRecepciones(db);
+  const visibles = () => escalar(db, 'select array_agg("estudianteId" order by "estudianteId") from public.recepciones');
+  for (const sujeto of [adminSub, secretariaSub, directoraSub]) {
+    await identidad(db, sujeto);
+    assert.deepEqual(await visibles(), ['e1','e2','e3']);
+  }
+  await identidad(db, 'user_docente');
+  assert.deepEqual(await visibles(), ['e1','e3']);
+  assert.equal(await escalar(db, "select count(*)::int from public.estudiantes where id='e2'"), 0);
+  assert.equal((await db.query<{ estudiante_id: string }>('select estudiante_id from public.sigue_nombres_matriculas($1)', [historico])).rows[0]?.estudiante_id, 'e3');
+  await identidad(db, 'user_auxiliar');
+  assert.deepEqual(await visibles(), ['e1']);
+  await db.exec('reset role');
+  await db.exec("update public.usuarios set nivel_asignado='Primaria',aula_asignada=null where id='auxiliar'");
+  await identidad(db, 'user_auxiliar');
+  assert.deepEqual(await visibles(), ['e2']);
+  assert.equal((await db.query('select * from public.sigue_nombres_matriculas($1)', [historico])).rows.length, 0);
+  await assert.rejects(db.query("select public.sigue_guardar_recepcion_anual('e1','{}')"), /fuera de su nivel o aula/);
 });
 
 test('Estudiantes muestra el botón a un Administrador autenticado con 2026 activo', async () => {

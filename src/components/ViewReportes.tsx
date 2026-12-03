@@ -1,5 +1,9 @@
 import { useState, type ReactNode } from "react";
 import ReporteAnual, { type ConsultaEstudiantesDesplegable } from './ReporteAnual';
+import FiltrosRecepciones from "./FiltrosRecepciones";
+import { useAlcanceRecepciones } from "../lib/useAlcanceRecepciones";
+import { filasPdfEntregas, movimientosDelReporte, resumenEntregas } from "../lib/alcanceRecepciones";
+import { asociacionesMateriales, materialesVisibles } from "../lib/alcanceMateriales";
 import { useApp } from "../context/AppContext";
 import jsPDF from "jspdf";
 import autoTable from "jspdf-autotable";
@@ -51,47 +55,26 @@ function PanelGrafico({
 }
 
 export default function ViewReportes({ consultaEstudiantes }: { consultaEstudiantes: ConsultaEstudiantesDesplegable }) {
-  const { recepciones, utiles: productos, movimientos, estudiantes: fichas, listas, configuracionColegio, matriculas, aniosEscolares } = useApp();
-  const utiles = productos.map(u => ({ ...u, stockActual: u.stockDisponible ?? u.stockActual }));
-  const activo = aniosEscolares.find(a => a.estado === 'Activo');
-  const estudiantes = aniosEscolares.length ? fichas.filter(e => matriculas.some(m => m.estudiante_id === e.id && m.anio_id === activo?.id)) : fichas;
-  const [reporteActivo, setReporteActivo] = useState<TipoReporte>("stock");
+  const { utiles: productos, movimientosAnuales, configuracionColegio } = useApp();
+  const datos = useAlcanceRecepciones();
+  const { filas: alumnosReporte, alcance, filtros, seleccionado, listasDelPeriodo, consultaRecepciones } = datos;
+  const institucional = alcance.global && !filtros.nivel && !filtros.grado && !filtros.estado;
+  const listasDelFiltro = filtros.estado
+    ? alumnosReporte.flatMap(f => f.lista ? [f.lista] : [])
+    : listasDelPeriodo.filter(l => (!filtros.nivel || l.nivel === filtros.nivel) && (!filtros.grado || l.grado === filtros.grado));
+  const disponibles = consultaRecepciones.lista && !consultaRecepciones.error && !!seleccionado;
+  const asociaciones = asociacionesMateriales(listasDelFiltro);
+  const utiles = disponibles && seleccionado.estado === "Activo"
+    ? materialesVisibles(productos, asociaciones, institucional)
+      .map(u => ({ ...u, stockActual: u.stockDisponible ?? u.stockActual }))
+    : [];
+  const movimientos = disponibles ? movimientosDelReporte(movimientosAnuales, seleccionado.id, alumnosReporte, institucional) : [];
+  const [reporteActivo, setReporteActivo] = useState<TipoReporte>("entregas");
   const [descargaExitosa, setDescargaExitosa] = useState(false);
 
-  // Estado por estudiante activo, incluyendo quienes no tienen ninguna recepción.
-  const alumnosReporte = estudiantes.filter((e) => e.estado === "Activo").map((e) => {
-    const lista = listas.find((l) =>
-      l.nivel === e.nivel && l.grado === e.grado &&
-      String(l.anioEscolar) === String(configuracionColegio.anioEscolar)
-    );
-    const recepcion = recepciones
-      .filter((r) => r.estudianteId === e.id)
-      .sort((a, b) => String(b.fechaRecepcion).localeCompare(String(a.fechaRecepcion)))[0];
-    const utilesPendientes = (lista?.items ?? []).map((item) => {
-      const requerido = Math.max(0, Number(item.cantidadRequerida) || 0);
-      const recibido = recepcion?.items.find((it) => it.utilId === item.utilId);
-      const entregado = Math.min(requerido, Math.max(0, Number(recibido?.cantidadEntregada) || 0));
-      return { nombre: item.utilNombre, faltan: requerido - entregado };
-    }).filter((item) => item.faltan > 0);
-    const estado: "Completo" | "Incompleto" | "Pendiente" | "Sin lista" =
-      !lista ? "Sin lista" : !recepcion ? "Pendiente" :
-      utilesPendientes.length === 0 ? "Completo" : "Incompleto";
-    return {
-      id: e.id,
-      estudiante: `${e.nombres} ${e.apellidos}`.trim(),
-      grado: e.grado,
-      entregadoPor: recepcion?.apoderadoNombre || "No registrado",
-      fecha: recepcion?.fechaRecepcion || "Sin entrega",
-      estado,
-      utiles: utilesPendientes,
-    };
-  });
-
-  const alumnosConLista = alumnosReporte.filter((a) => a.estado !== "Sin lista");
-  const entregasCompletas = alumnosConLista.filter((a) => a.estado === "Completo").length;
-  const entregasIncompletas = alumnosConLista.filter((a) => a.estado === "Incompleto").length;
-  const entregasPendientes = alumnosConLista.filter((a) => a.estado === "Pendiente").length;
-  const totalEntregas = alumnosConLista.length;
+  const { Completo: entregasCompletas, Incompleto: entregasIncompletas, Pendiente: entregasPendientes,
+    "Sin lista": sinLista } = resumenEntregas(alumnosReporte);
+  const totalEntregas = alumnosReporte.length - sinLista;
 
   const datosEntregas = [
     { name: "Completo", value: entregasCompletas, color: COLORES.verde },
@@ -144,6 +127,7 @@ export default function ViewReportes({ consultaEstudiantes }: { consultaEstudian
     }));
 
   const exportarPDF = () => {
+    if (!disponibles || (reporteActivo === "stock" && seleccionado.estado !== "Activo")) return;
     const doc = new jsPDF();
     const fecha = new Date().toLocaleDateString("es-PE");
     doc.setFontSize(14);
@@ -163,8 +147,8 @@ export default function ViewReportes({ consultaEstudiantes }: { consultaEstudian
       utiles.forEach((u) => body.push([u.codigo, u.nombre, u.ubicación || "-", u.stockMinimo, u.stockActual]));
     } else if (reporteActivo === "entregas") {
       titulo = "Reporte General de Entregas por Alumno";
-      head = [["Estudiante", "Entregado por", "Grado", "Fecha", "Estado"]];
-      alumnosReporte.forEach((r) => body.push([r.estudiante, r.entregadoPor, r.grado, r.fecha, r.estado]));
+      head = [["Estudiante", "Entregado por", "Nivel", "Grado", "Fecha", "Estado"]];
+      body.push(...filasPdfEntregas(alumnosReporte));
     } else if (reporteActivo === "faltantes") {
       titulo = "Reporte de Materiales Faltantes por Alumno";
       head = [["Estudiante", "Grado", "Entregado por", "Material", "Cantidad faltante"]];
@@ -182,11 +166,14 @@ export default function ViewReportes({ consultaEstudiantes }: { consultaEstudian
     doc.text(titulo, 14, 34);
     doc.setFontSize(8);
     doc.setTextColor(120);
+    const alcancePDF = [seleccionado.anio, filtros.nivel || (alcance.global ? "Todos los niveles" : alcance.nivel),
+      filtros.grado || (datos.rol === "Profesora" ? alcance.grado : "Todos los grados"), filtros.estado || "Todos los estados"].filter(Boolean).join(" / ");
     doc.text(`Generado: ${fecha}`, 14, 39);
+    doc.text(alcancePDF, 14, 44);
     autoTable(doc, {
       head,
       body,
-      startY: 44,
+      startY: 49,
       styles: { fontSize: 8, cellPadding: 2 },
       headStyles: { fillColor: [16, 122, 87], textColor: 255 },
       alternateRowStyles: { fillColor: [245, 248, 250] },
@@ -205,7 +192,15 @@ export default function ViewReportes({ consultaEstudiantes }: { consultaEstudian
 
   return (
     <div className="flex-1 space-y-6 overflow-y-auto bg-[#f0f4f8] p-5 md:p-8">
-      <ReporteAnual desplegable={consultaEstudiantes} />
+      <FiltrosRecepciones datos={datos} />
+      <ReporteAnual desplegable={consultaEstudiantes} filasFiltradas={alumnosReporte}
+        materialesCierre={disponibles && alcance.global && seleccionado.estado === "Cerrado"
+          ? institucional ? "todos" : new Set(asociaciones.keys()) : undefined} />
+      {reporteActivo === "stock" && <p className="text-sm text-slate-600">
+        {seleccionado?.estado === "Activo" ? "Stock institucional por producto. El filtro acota los materiales; las unidades son compartidas."
+          : "El stock actual solo se muestra para el año activo."}
+      </p>}
+      {reporteActivo === "consumo" && !institucional && <p className="text-sm text-slate-600">Se muestran las entradas vinculadas a las matrículas filtradas. Los movimientos institucionales sin matrícula se consultan en el resumen general.</p>}
       {descargaExitosa && (
         <div role="status" className="flex items-center gap-2 rounded-xl border border-emerald-200 bg-emerald-50 p-4 text-xs font-bold text-emerald-800">
           <CheckCircle2 className="h-5 w-5" /> PDF descargado correctamente.
@@ -232,7 +227,8 @@ export default function ViewReportes({ consultaEstudiantes }: { consultaEstudian
         <button
           type="button"
           onClick={exportarPDF}
-          className="inline-flex items-center justify-center gap-2 rounded-xl bg-slate-800 px-4 py-2.5 text-xs font-bold text-white hover:bg-slate-900"
+          disabled={!disponibles || (reporteActivo === "stock" && seleccionado?.estado !== "Activo")}
+          className="inline-flex items-center justify-center gap-2 rounded-xl bg-slate-800 px-4 py-2.5 text-xs font-bold text-white hover:bg-slate-900 disabled:opacity-50"
         >
           <Printer className="h-4 w-4 text-emerald-400" /> Descargar PDF
         </button>
@@ -278,19 +274,19 @@ export default function ViewReportes({ consultaEstudiantes }: { consultaEstudian
             <section className="glass-card overflow-hidden">
               <div className="border-b border-slate-200 bg-slate-50/50 p-6">
                 <h4 className="text-sm font-extrabold text-slate-800">Reporte General de Entregas por Alumno</h4>
-                <p className="mt-1 text-[11px] text-slate-400">Estado de entrega de todos los estudiantes activos, incluidos quienes aún no entregan</p>
+                <p className="mt-1 text-[11px] text-slate-400">Estado de entrega de las matrículas del período que coinciden con los filtros</p>
               </div>
               <div className="overflow-x-auto">
                 <table className="w-full text-left text-xs">
                   <thead className="bg-slate-50 text-[10px] uppercase text-slate-400">
-                    <tr><th className="p-4">Estudiante</th><th className="p-4">Entregado por</th><th className="p-4">Grado</th><th className="p-4">Fecha</th><th className="p-4 text-center">Estado</th></tr>
+                    <tr><th className="p-4">Estudiante</th><th className="p-4">Entregado por</th><th className="p-4">Nivel y grado</th><th className="p-4">Fecha</th><th className="p-4 text-center">Estado</th></tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100">
                     {alumnosReporte.map((r) => (
                       <tr key={r.id}>
                         <td className="p-4 font-bold text-slate-800">{r.estudiante}</td>
                         <td className="p-4 text-slate-500">{r.entregadoPor}</td>
-                        <td className="p-4">{r.grado}</td>
+                        <td className="p-4">{r.nivel} · {r.grado}</td>
                         <td className="p-4 text-slate-500">{r.fecha}</td>
                         <td className="p-4 text-center">
                           <span className={`rounded-full px-2 py-1 text-[10px] font-bold ${r.estado === "Completo" ? "bg-emerald-50 text-emerald-700" : r.estado === "Incompleto" ? "bg-amber-50 text-amber-700" : "bg-slate-100 text-slate-600"}`}>
@@ -301,7 +297,7 @@ export default function ViewReportes({ consultaEstudiantes }: { consultaEstudian
                     ))}
                   </tbody>
                 </table>
-                {alumnosReporte.length === 0 && <p className="p-6 text-center text-sm text-slate-500">No hay estudiantes activos registrados.</p>}
+                {alumnosReporte.length === 0 && <p className="p-6 text-center text-sm text-slate-500">No hay matrículas para los filtros seleccionados.</p>}
               </div>
             </section>
           )}

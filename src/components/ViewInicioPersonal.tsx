@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useState } from "react";
 import {
   GraduationCap, BookOpen, ClipboardCheck, Package, Users,
   CheckCircle2, Clock3, AlertTriangle, Search, ArrowRight,
@@ -6,33 +6,20 @@ import {
 } from "lucide-react";
 import { useApp } from "../context/AppContext";
 import type { RolSIGUE } from "../lib/permisosRoles";
-import type { Estudiante, Recepcion, Usuario } from "../types";
+import { useAlcanceRecepciones } from "../lib/useAlcanceRecepciones";
+import { asociacionesMateriales } from "../lib/alcanceMateriales";
 
 type Props = {
   rol: Extract<RolSIGUE, "Profesora" | "Auxiliar">;
   setVistaActiva: (vista: string) => void;
 };
-type UsuarioConAsignacion = Usuario & {
-  nivel_asignado?: string | null;
-  aula_asignada?: string | null;
-};
-type Estado = "Completo" | "Incompleto" | "Pendiente";
-
-function condicionRecepcion(recepcion?: Recepcion): Estado {
-  if (!recepcion) return "Pendiente";
-  const items = recepcion.items ?? [];
-  if (!items.length) return "Pendiente";
-  const esperado = items.reduce((s, i) => s + Math.max(0, i.cantidadEsperada || 0), 0);
-  const entregado = items.reduce((s, i) => s + Math.max(0, i.cantidadEntregada || 0), 0);
-  if (entregado === 0) return "Pendiente";
-  return esperado > 0 && items.every(i => i.cantidadEntregada >= i.cantidadEsperada)
-    ? "Completo" : "Incompleto";
-}
+type Estado = "Completo" | "Incompleto" | "Pendiente" | "Sin lista";
 
 const estilos: Record<Estado, string> = {
   Completo: "bg-emerald-50 text-emerald-700 border-emerald-200",
   Incompleto: "bg-amber-50 text-amber-800 border-amber-200",
   Pendiente: "bg-slate-100 text-slate-600 border-slate-200",
+  "Sin lista": "bg-slate-100 text-slate-600 border-slate-200",
 };
 
 function obtenerPrimerNombre(nombreCompleto?: string) {
@@ -41,40 +28,18 @@ function obtenerPrimerNombre(nombreCompleto?: string) {
 }
 
 export default function ViewInicioPersonal({ rol, setVistaActiva }: Props) {
-  const { estudiantes, recepciones, listas, utiles, usuarioActivo, configuracionColegio } = useApp();
+  const { estudiantes, usuarioActivo } = useApp();
+  const { alcance, seleccionado, filas: filasDelPeriodo, listasDelPeriodo: listasAsignadas } = useAlcanceRecepciones();
   const [busqueda, setBusqueda] = useState("");
   const profesora = rol === "Profesora";
-  const perfil = usuarioActivo as UsuarioConAsignacion;
-  const nivel = perfil.nivel_asignado?.trim() || "";
-  const aula = perfil.aula_asignada?.trim() || "";
-  const asignado = Boolean(nivel && (!profesora || aula));
-  const nombreCorto = obtenerPrimerNombre(perfil?.nombre);
-
-  const estudiantesAsignados = useMemo(() => {
-    if (!asignado) return [] as Estudiante[];
-    return estudiantes.filter(e =>
-      e.nivel === nivel && (!profesora || e.grado === aula)
-    );
-  }, [estudiantes, nivel, aula, profesora, asignado]);
-
-  const recepcionPorEstudiante = useMemo(() => {
-    const idsPermitidos = new Set(estudiantesAsignados.map(e => e.id));
-    const resultado = new Map<string, Recepcion>();
-    for (const r of recepciones) {
-      if (!idsPermitidos.has(r.estudianteId)) continue;
-      const anterior = resultado.get(r.estudianteId);
-      if (!anterior || (r.fechaRecepcion ?? "") >= (anterior.fechaRecepcion ?? "")) {
-        resultado.set(r.estudianteId, r);
-      }
-    }
-    return resultado;
-  }, [recepciones, estudiantesAsignados]);
-
-  const filas = useMemo(() => estudiantesAsignados.map(e => ({
-    estudiante: e,
-    recepcion: recepcionPorEstudiante.get(e.id),
-    condicion: condicionRecepcion(recepcionPorEstudiante.get(e.id)),
-  })), [estudiantesAsignados, recepcionPorEstudiante]);
+  const { nivel, grado: aula, asignado } = alcance;
+  const nombreCorto = obtenerPrimerNombre(usuarioActivo.nombre);
+  const fichasPorId = new Map(estudiantes.map(e => [e.id, e]));
+  const filas = filasDelPeriodo.map(f => ({
+    estudiante: { id: f.estudianteId, nombre: f.estudiante, grado: f.grado, codigo: fichasPorId.get(f.estudianteId)?.codigo },
+    recepcion: f.recepcion,
+    condicion: f.estado,
+  }));
 
   const completos = filas.filter(f => f.condicion === "Completo").length;
   const incompletos = filas.filter(f => f.condicion === "Incompleto").length;
@@ -86,16 +51,13 @@ export default function ViewInicioPersonal({ rol, setVistaActiva }: Props) {
   const porcentajeIncompleto = total ? Math.round((incompletos / total) * 100) : 0;
   const porcentajePendiente = total ? Math.round((pendientes / total) * 100) : 0;
 
-  const listasAsignadas = asignado ? listas.filter(l =>
-    l.nivel === nivel && (!profesora || l.grado === aula) &&
-    l.anioEscolar === configuracionColegio.anioEscolar
-  ) : [];
+  const cantidadUtiles = asociacionesMateriales(listasAsignadas).size;
 
   const filtradas = filas.filter(({ estudiante: e }) => {
     const termino = busqueda.trim().toLocaleLowerCase("es");
-    return !termino || `${e.nombres} ${e.apellidos} ${e.codigo ?? ""} ${e.grado}`
+    return !termino || `${e.nombre} ${e.codigo ?? ""} ${e.grado}`
       .toLocaleLowerCase("es").includes(termino);
-  }).sort((a, b) => a.estudiante.apellidos.localeCompare(b.estudiante.apellidos, "es"));
+  }).sort((a, b) => a.estudiante.nombre.localeCompare(b.estudiante.nombre, "es"));
 
   const resumenGrafico = [
     { nombre: "Completas", valor: completos, porcentaje: porcentajeCompleto, colorBarra: "bg-emerald-500", colorFondo: "bg-emerald-50", colorTexto: "text-emerald-700" },
@@ -111,7 +73,7 @@ export default function ViewInicioPersonal({ rol, setVistaActiva }: Props) {
       const progreso = esperado > 0 ? Math.min(100, Math.round((entregado / esperado) * 100)) : 0;
       return { ...fila, progreso };
     })
-    .sort((a, b) => b.progreso - a.progreso || a.estudiante.apellidos.localeCompare(b.estudiante.apellidos, "es"))
+    .sort((a, b) => b.progreso - a.progreso || a.estudiante.nombre.localeCompare(b.estudiante.nombre, "es"))
     .slice(0, 5);
 
   const tarjetas = [
@@ -127,7 +89,7 @@ export default function ViewInicioPersonal({ rol, setVistaActiva }: Props) {
         <section className="rounded-2xl border border-slate-200 bg-white p-6 shadow-sm">
           <div className="flex flex-wrap items-start justify-between gap-4">
             <div>
-              <p className="text-[11px] font-bold uppercase tracking-wider text-slate-400">Panel de control · {configuracionColegio.anioEscolar}</p>
+              <p className="text-[11px] font-bold uppercase tracking-wider text-slate-400">Panel de control{seleccionado ? ` · ${seleccionado.anio}` : ""}</p>
               <h2 className="mt-2 text-2xl font-extrabold text-slate-900">Hola, {nombreCorto}</h2>
               <p className="mt-1 text-sm font-semibold text-slate-500">{profesora ? "Profesora" : "Auxiliar"}</p>
             </div>
@@ -209,7 +171,7 @@ export default function ViewInicioPersonal({ rol, setVistaActiva }: Props) {
                   {estudiantesConAvance.length ? estudiantesConAvance.map(({ estudiante, progreso }) => (
                     <div key={estudiante.id}>
                       <div className="mb-1 flex items-center justify-between gap-3 text-sm">
-                        <span className="truncate font-medium text-slate-700">{estudiante.nombres} {estudiante.apellidos}</span>
+                        <span className="truncate font-medium text-slate-700">{estudiante.nombre}</span>
                         <span className="font-bold text-slate-900">{progreso}%</span>
                       </div>
                       <div className="h-2.5 overflow-hidden rounded-full bg-slate-100">
@@ -243,7 +205,7 @@ export default function ViewInicioPersonal({ rol, setVistaActiva }: Props) {
                   <h3 className="mb-4 text-base font-bold">Accesos rápidos</h3>
                   <div className="grid gap-3 sm:grid-cols-2">
                     {[
-                      { nombre: "Estudiantes", destino: "estudiantes", descripcion: "Registrar y consultar", Icono: GraduationCap },
+                      { nombre: "Estudiantes", destino: "estudiantes", descripcion: "Consultar mi asignación", Icono: GraduationCap },
                       { nombre: "Listas de útiles", destino: "listas", descripcion: profesora ? "Gestionar mi lista" : "Consultar listas", Icono: BookOpen },
                       { nombre: "Recepción", destino: "recepcion", descripcion: "Registrar entregas", Icono: ClipboardCheck },
                       ...(profesora ? [{ nombre: "Útiles escolares", destino: "utiles", descripcion: "Consultar y registrar", Icono: Package }] : []),
@@ -254,7 +216,7 @@ export default function ViewInicioPersonal({ rol, setVistaActiva }: Props) {
                       </button>
                     ))}
                   </div>
-                  <p className="mt-4 flex items-center gap-2 text-xs text-slate-500"><Layers3 size={15} /> {listasAsignadas.length} lista(s) del período · {profesora ? `${utiles.length} producto(s) visibles en catálogo` : "Solo consulta de listas"}</p>
+                  <p className="mt-4 flex items-center gap-2 text-xs text-slate-500"><Layers3 size={15} /> {listasAsignadas.length} listas · {cantidadUtiles} útiles asociados</p>
                 </section>
               </div>
 
@@ -276,7 +238,7 @@ export default function ViewInicioPersonal({ rol, setVistaActiva }: Props) {
                   {filtradas.length ? filtradas.map(({ estudiante, recepcion, condicion }) => (
                     <div key={estudiante.id} className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 px-5 py-4 last:border-0 hover:bg-slate-50">
                       <div className="min-w-0 flex-1">
-                        <p className="truncate text-sm font-bold text-slate-800">{estudiante.apellidos}, {estudiante.nombres}</p>
+                        <p className="truncate text-sm font-bold text-slate-800">{estudiante.nombre}</p>
                         <p className="mt-1 text-xs text-slate-500">{estudiante.grado} · {estudiante.codigo}</p>
                         {recepcion && <p className="mt-1 text-[11px] text-slate-400">Última recepción: {recepcion.fechaRecepcion || "Sin fecha"}</p>}
                       </div>
