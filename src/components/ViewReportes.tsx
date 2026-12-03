@@ -1,4 +1,5 @@
-import { useState, type ReactNode } from "react";
+import { EntradaGrafico } from './EntradaGrafico';
+import { useRef, useState, type ReactNode } from "react";
 import ReporteAnual, { type ConsultaEstudiantesDesplegable } from './ReporteAnual';
 import FiltrosRecepciones from "./FiltrosRecepciones";
 import { useAlcanceRecepciones } from "../lib/useAlcanceRecepciones";
@@ -55,6 +56,7 @@ function PanelGrafico({
 }
 
 export default function ViewReportes({ consultaEstudiantes }: { consultaEstudiantes: ConsultaEstudiantesDesplegable }) {
+  const graficosVistos = useRef(new Set<string>()).current;
   const { utiles: productos, movimientosAnuales, configuracionColegio } = useApp();
   const datos = useAlcanceRecepciones();
   const { filas: alumnosReporte, alcance, filtros, seleccionado, listasDelPeriodo, consultaRecepciones } = datos;
@@ -368,17 +370,19 @@ export default function ViewReportes({ consultaEstudiantes }: { consultaEstudian
             <PanelGrafico titulo="Stock por producto" descripcion="Comparación entre existencias actuales y stock mínimo (10 productos críticos)">
               {datosStock.length > 0 ? (
                 <div className="h-80 w-full">
-                  <ResponsiveContainer width="100%" height="100%">
-                    <BarChart data={datosStock} layout="vertical" margin={{ top: 5, right: 8, left: 2, bottom: 5 }}>
-                      <CartesianGrid strokeDasharray="3 3" horizontal={false} />
-                      <XAxis type="number" allowDecimals={false} fontSize={10} />
-                      <YAxis type="category" dataKey="nombre" width={94} fontSize={10} />
-                      <Tooltip contentStyle={tooltipStyle} />
-                      <Legend wrapperStyle={{ fontSize: 11 }} />
-                      <Bar dataKey="actual" name="Stock actual" fill={COLORES.verde} radius={[0, 3, 3, 0]} />
-                      <Bar dataKey="minimo" name="Stock mínimo" fill={COLORES.naranja} radius={[0, 3, 3, 0]} />
-                    </BarChart>
-                  </ResponsiveContainer>
+                  <EntradaGrafico id="stock" direccion="horizontal" className="h-full w-full" historial={graficosVistos}>
+                    <ResponsiveContainer width="100%" height="100%">
+                      <BarChart data={datosStock} layout="vertical" margin={{ top: 5, right: 8, left: 2, bottom: 5 }}>
+                        <CartesianGrid strokeDasharray="3 3" horizontal={false} />
+                        <XAxis type="number" allowDecimals={false} fontSize={10} />
+                        <YAxis type="category" dataKey="nombre" width={94} fontSize={10} />
+                        <Tooltip contentStyle={tooltipStyle} />
+                        <Legend wrapperStyle={{ fontSize: 11 }} />
+                        <Bar isAnimationActive={false} dataKey="actual" name="Stock actual" fill={COLORES.verde} radius={[0, 3, 3, 0]} />
+                        <Bar isAnimationActive={false} dataKey="minimo" name="Stock mínimo" fill={COLORES.naranja} radius={[0, 3, 3, 0]} />
+                      </BarChart>
+                    </ResponsiveContainer>
+                  </EntradaGrafico>
                 </div>
               ) : <p className="py-12 text-center text-xs text-slate-500">No hay productos para graficar.</p>}
             </PanelGrafico>
@@ -388,14 +392,16 @@ export default function ViewReportes({ consultaEstudiantes }: { consultaEstudian
             <PanelGrafico titulo="Tasa de cumplimiento" descripcion="Proporción de entregas completas, incompletas y pendientes">
               {totalEntregas > 0 ? (
                 <div className="h-56 w-full">
-                  <ResponsiveContainer width="100%" height="100%">
-                    <PieChart>
-                      <Pie data={datosEntregas} dataKey="value" cx="50%" cy="50%" innerRadius={52} outerRadius={75} paddingAngle={3}>
-                        {datosEntregas.map((d) => <Cell key={d.name} fill={d.color} />)}
-                      </Pie>
-                      <Tooltip contentStyle={tooltipStyle} />
-                    </PieChart>
-                  </ResponsiveContainer>
+                  <EntradaGrafico id="entregas" direccion="suave" className="h-full w-full" historial={graficosVistos}>
+                    <ResponsiveContainer width="100%" height="100%">
+                      <PieChart>
+                        <Pie isAnimationActive={false} data={datosEntregas} dataKey="value" cx="50%" cy="50%" innerRadius={52} outerRadius={75} paddingAngle={3}>
+                          {datosEntregas.map((d) => <Cell key={d.name} fill={d.color} />)}
+                        </Pie>
+                        <Tooltip contentStyle={tooltipStyle} />
+                      </PieChart>
+                    </ResponsiveContainer>
+                  </EntradaGrafico>
                 </div>
               ) : <p className="py-12 text-center text-xs text-slate-500">Sin estudiantes con listas asignadas.</p>}
               <div className="mt-3 space-y-2">
@@ -413,15 +419,17 @@ export default function ViewReportes({ consultaEstudiantes }: { consultaEstudian
             <PanelGrafico titulo="Faltantes por alumno" descripcion="Estudiantes con más unidades pendientes, incluso sin primera entrega">
               {datosFaltantes.length > 0 ? (
                 <div className="h-80 w-full">
-                  <ResponsiveContainer width="100%" height="100%">
-                    <BarChart data={datosFaltantes} layout="vertical" margin={{ top: 5, right: 12, left: 2, bottom: 5 }}>
-                      <CartesianGrid strokeDasharray="3 3" horizontal={false} />
-                      <XAxis type="number" allowDecimals={false} fontSize={10} />
-                      <YAxis type="category" dataKey="alumno" width={115} fontSize={10} />
-                      <Tooltip contentStyle={tooltipStyle} />
-                      <Bar dataKey="faltantes" name="Unidades faltantes" fill={COLORES.naranja} radius={[0, 4, 4, 0]} />
-                    </BarChart>
-                  </ResponsiveContainer>
+                  <EntradaGrafico id="faltantes" direccion="horizontal" className="h-full w-full" historial={graficosVistos}>
+                    <ResponsiveContainer width="100%" height="100%">
+                      <BarChart data={datosFaltantes} layout="vertical" margin={{ top: 5, right: 12, left: 2, bottom: 5 }}>
+                        <CartesianGrid strokeDasharray="3 3" horizontal={false} />
+                        <XAxis type="number" allowDecimals={false} fontSize={10} />
+                        <YAxis type="category" dataKey="alumno" width={115} fontSize={10} />
+                        <Tooltip contentStyle={tooltipStyle} />
+                        <Bar isAnimationActive={false} dataKey="faltantes" name="Unidades faltantes" fill={COLORES.naranja} radius={[0, 4, 4, 0]} />
+                      </BarChart>
+                    </ResponsiveContainer>
+                  </EntradaGrafico>
                 </div>
               ) : <p className="py-12 text-center text-xs text-slate-500">No hay faltantes para graficar.</p>}
             </PanelGrafico>
@@ -431,17 +439,19 @@ export default function ViewReportes({ consultaEstudiantes }: { consultaEstudian
             <PanelGrafico titulo="Entradas y salidas por fecha" descripcion="Columnas agrupadas de los últimos 10 días con movimientos registrados">
               {datosMovimientos.length > 0 ? (
                 <div className="h-80 w-full">
-                  <ResponsiveContainer width="100%" height="100%">
-                    <BarChart data={datosMovimientos} margin={{ top: 5, right: 8, left: -20, bottom: 5 }}>
-                      <CartesianGrid strokeDasharray="3 3" vertical={false} />
-                      <XAxis dataKey="etiqueta" fontSize={10} />
-                      <YAxis allowDecimals={false} fontSize={10} />
-                      <Tooltip contentStyle={tooltipStyle} />
-                      <Legend wrapperStyle={{ fontSize: 11 }} />
-                      <Bar dataKey="entradas" name="Entradas" fill={COLORES.verde} radius={[4, 4, 0, 0]} />
-                      <Bar dataKey="salidas" name="Salidas" fill={COLORES.rojo} radius={[4, 4, 0, 0]} />
-                    </BarChart>
-                  </ResponsiveContainer>
+                  <EntradaGrafico id="consumo" direccion="vertical" className="h-full w-full" historial={graficosVistos}>
+                    <ResponsiveContainer width="100%" height="100%">
+                      <BarChart data={datosMovimientos} margin={{ top: 5, right: 8, left: -20, bottom: 5 }}>
+                        <CartesianGrid strokeDasharray="3 3" vertical={false} />
+                        <XAxis dataKey="etiqueta" fontSize={10} />
+                        <YAxis allowDecimals={false} fontSize={10} />
+                        <Tooltip contentStyle={tooltipStyle} />
+                        <Legend wrapperStyle={{ fontSize: 11 }} />
+                        <Bar isAnimationActive={false} dataKey="entradas" name="Entradas" fill={COLORES.verde} radius={[4, 4, 0, 0]} />
+                        <Bar isAnimationActive={false} dataKey="salidas" name="Salidas" fill={COLORES.rojo} radius={[4, 4, 0, 0]} />
+                      </BarChart>
+                    </ResponsiveContainer>
+                  </EntradaGrafico>
                 </div>
               ) : <p className="py-12 text-center text-xs text-slate-500">No hay entradas ni salidas para graficar.</p>}
             </PanelGrafico>

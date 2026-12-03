@@ -1,3 +1,5 @@
+import { useRef } from 'react';
+import { EntradaGrafico } from '../EntradaGrafico';
 import React, { useState, useMemo } from "react";
 import { useApp } from "./demoContext";
 
@@ -52,6 +54,7 @@ const NOMBRES_MES = ["Ene", "Feb", "Mar", "Abr", "May", "Jun", "Jul", "Ago", "Se
 // (se mantiene durante toda la sesión; se regenera al recargar la página).*
 let cacheAnalisisIA: AnalisisIA | null = null;
 export default function ViewPrediccion() {
+  const graficosVistos = useRef(new Set<string>()).current;
   const { utiles, movimientos } = useApp();
   // Calcula las predicciones a partir de los útiles y sus movimientos de salida*
   const predicciones = useMemo<PrediccionCalculada[]>(() => {
@@ -283,19 +286,21 @@ export default function ViewPrediccion() {
                   <span className="text-[9px] bg-slate-100 border border-slate-200 px-2 py-0.5 text-slate-600 font-bold rounded">Unidades</span>
                 </div>
                 <div className="h-68">
-                  <ResponsiveContainer width="100%" height="100%">
-                    <LineChart data={getChartData(prediccionActiva)} margin={{ top: 15, right: 15, left: -20, bottom: 0 }}>
-                      <CartesianGrid strokeDasharray="3 3" stroke="#f1f5f9" />
-                      <XAxis dataKey="mes" tickLine={false} axisLine={false} tick={{ fill: "#94a3b8", fontSize: 11 }} />
-                      <YAxis tickLine={false} axisLine={false} tick={{ fill: "#94a3b8", fontSize: 11 }} />
-                      <Tooltip contentStyle={{ background: "#1e293b", color: "#f8fafc", borderRadius: "8px", fontSize: "11px", border: "none" }} />
-                      <Legend iconSize={8} wrapperStyle={{ fontSize: "11px", marginTop: "10px" }} />
-                      <Line type="monotone" dataKey="consumo" name="Salidas Reales" stroke="#10b981" strokeWidth={3.5} activeDot={{ r: 6 }} connectNulls={false} />
-                      <Line type="monotone" dataKey="proyeccion" name="Predicción de Salidas" stroke="#4f46e5" strokeWidth={3.5} strokeDasharray="5 5" connectNulls={true} />
-                      {/* Alert line representing stockout point if stock actual is low */}
-                      <ReferenceLine y={prediccionActiva.stockActual} stroke="#f43f5e" strokeDasharray="3 3" label={{ value: "Stock Actual", fill: "#f43f5e", fontSize: 9, position: "top" }} />
-                    </LineChart>
-                  </ResponsiveContainer>
+                  <EntradaGrafico id="prediccion" direccion="horizontal" className="h-full w-full" historial={graficosVistos}>
+                    <ResponsiveContainer width="100%" height="100%">
+                      <LineChart data={getChartData(prediccionActiva)} margin={{ top: 15, right: 15, left: -20, bottom: 0 }}>
+                        <CartesianGrid strokeDasharray="3 3" stroke="#f1f5f9" />
+                        <XAxis dataKey="mes" tickLine={false} axisLine={false} tick={{ fill: "#94a3b8", fontSize: 11 }} />
+                        <YAxis tickLine={false} axisLine={false} tick={{ fill: "#94a3b8", fontSize: 11 }} />
+                        <Tooltip contentStyle={{ background: "#1e293b", color: "#f8fafc", borderRadius: "8px", fontSize: "11px", border: "none" }} />
+                        <Legend iconSize={8} wrapperStyle={{ fontSize: "11px", marginTop: "10px" }} />
+                        <Line isAnimationActive={false} type="monotone" dataKey="consumo" name="Salidas Reales" stroke="#10b981" strokeWidth={3.5} activeDot={{ r: 6 }} connectNulls={false} />
+                        <Line isAnimationActive={false} type="monotone" dataKey="proyeccion" name="Predicción de Salidas" stroke="#4f46e5" strokeWidth={3.5} strokeDasharray="5 5" connectNulls={true} />
+                        {/* Alert line representing stockout point if stock actual is low */}
+                        <ReferenceLine y={prediccionActiva.stockActual} stroke="#f43f5e" strokeDasharray="3 3" label={{ value: "Stock Actual", fill: "#f43f5e", fontSize: 9, position: "top" }} />
+                      </LineChart>
+                    </ResponsiveContainer>
+                  </EntradaGrafico>
                 </div>
               </div>
               {/* Probable stockout date & replenishment schedule */}

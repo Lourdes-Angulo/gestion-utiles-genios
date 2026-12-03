@@ -1,3 +1,5 @@
+import { useRef } from 'react';
+import { EntradaGrafico } from './EntradaGrafico';
 /**
  * @license
  * SPDX-License-Identifier: Apache-2.0
@@ -63,6 +65,7 @@ type AnalisisCatalogo = { clave: string; resultado: AnalisisIA };
 let cacheAnalisisIA: AnalisisCatalogo | null = null;
 
 export default function ViewPrediccion() {
+  const graficosVistos = useRef(new Set<string>()).current;
   const { utiles, movimientos } = useApp();
 
   // Calcula las predicciones a partir de los útiles y sus movimientos de salida
@@ -332,20 +335,22 @@ export default function ViewPrediccion() {
                 </div>
 
                 <div className="h-68">
-                  <ResponsiveContainer width="100%" height="100%">
-                    <LineChart data={getChartData(prediccionActiva)} margin={{ top: 15, right: 15, left: -20, bottom: 0 }}>
-                      <CartesianGrid strokeDasharray="3 3" stroke="#f1f5f9" />
-                      <XAxis dataKey="mes" tickLine={false} axisLine={false} tick={{ fill: "#94a3b8", fontSize: 11 }} />
-                      <YAxis tickLine={false} axisLine={false} tick={{ fill: "#94a3b8", fontSize: 11 }} />
-                      <Tooltip contentStyle={{ background: "#1e293b", color: "#f8fafc", borderRadius: "8px", fontSize: "11px", border: "none" }} />
-                      <Legend iconSize={8} wrapperStyle={{ fontSize: "11px", marginTop: "10px" }} />
-                      <Line type="monotone" dataKey="consumo" name="Salidas Reales" stroke="#10b981" strokeWidth={3.5} activeDot={{ r: 6 }} connectNulls={false} />
-                      <Line type="monotone" dataKey="proyeccion" name="Predicción de Salidas" stroke="#4f46e5" strokeWidth={3.5} strokeDasharray="5 5" connectNulls={true} />
+                  <EntradaGrafico id="prediccion" direccion="horizontal" className="h-full w-full" historial={graficosVistos}>
+                    <ResponsiveContainer width="100%" height="100%">
+                      <LineChart data={getChartData(prediccionActiva)} margin={{ top: 15, right: 15, left: -20, bottom: 0 }}>
+                        <CartesianGrid strokeDasharray="3 3" stroke="#f1f5f9" />
+                        <XAxis dataKey="mes" tickLine={false} axisLine={false} tick={{ fill: "#94a3b8", fontSize: 11 }} />
+                        <YAxis tickLine={false} axisLine={false} tick={{ fill: "#94a3b8", fontSize: 11 }} />
+                        <Tooltip contentStyle={{ background: "#1e293b", color: "#f8fafc", borderRadius: "8px", fontSize: "11px", border: "none" }} />
+                        <Legend iconSize={8} wrapperStyle={{ fontSize: "11px", marginTop: "10px" }} />
+                        <Line isAnimationActive={false} type="monotone" dataKey="consumo" name="Salidas Reales" stroke="#10b981" strokeWidth={3.5} activeDot={{ r: 6 }} connectNulls={false} />
+                        <Line isAnimationActive={false} type="monotone" dataKey="proyeccion" name="Predicción de Salidas" stroke="#4f46e5" strokeWidth={3.5} strokeDasharray="5 5" connectNulls={true} />
 
-                      {/* Alert line representing stockout point if stock actual is low */}
-                      <ReferenceLine y={prediccionActiva.stockActual} stroke="#f43f5e" strokeDasharray="3 3" label={{ value: "Stock Actual", fill: "#f43f5e", fontSize: 9, position: "top" }} />
-                    </LineChart>
-                  </ResponsiveContainer>
+                        {/* Alert line representing stockout point if stock actual is low */}
+                        <ReferenceLine y={prediccionActiva.stockActual} stroke="#f43f5e" strokeDasharray="3 3" label={{ value: "Stock Actual", fill: "#f43f5e", fontSize: 9, position: "top" }} />
+                      </LineChart>
+                    </ResponsiveContainer>
+                  </EntradaGrafico>
                 </div>
               </div>
 

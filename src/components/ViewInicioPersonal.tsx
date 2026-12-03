@@ -1,3 +1,4 @@
+import { EntradaGrafico } from './EntradaGrafico';
 import { useState } from "react";
 import {
   GraduationCap, BookOpen, ClipboardCheck, Package, Users,
@@ -126,7 +127,7 @@ export default function ViewInicioPersonal({ rol, setVistaActiva }: Props) {
                   </div>
                 </div>
                 <div className="flex flex-col items-center gap-5 md:flex-row md:items-center md:justify-between">
-                  <div className="relative mx-auto flex h-44 w-44 items-center justify-center">
+                  <EntradaGrafico id="cumplimiento-personal" svg={false} listo={total > 0} className="relative mx-auto flex h-44 w-44 items-center justify-center">
                     <div
                       className="h-44 w-44 rounded-full"
                       style={{
@@ -141,7 +142,7 @@ export default function ViewInicioPersonal({ rol, setVistaActiva }: Props) {
                       <span className="text-3xl font-black text-slate-900">{total}</span>
                       <span className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">Estudiantes</span>
                     </div>
-                  </div>
+                  </EntradaGrafico>
                   <div className="w-full space-y-3">
                     {resumenGrafico.map((item) => (
                       <div key={item.nombre} className="flex items-center justify-between gap-3 rounded-xl border border-slate-100 bg-slate-50 px-4 py-3">
@@ -167,7 +168,7 @@ export default function ViewInicioPersonal({ rol, setVistaActiva }: Props) {
                     <p className="text-xs text-slate-500">Vista rápida del progreso de entregas registradas</p>
                   </div>
                 </div>
-                <div className="space-y-3">
+                <EntradaGrafico id="avance-personal" svg={false} listo={estudiantesConAvance.length > 0} direccion="horizontal" className="space-y-3">
                   {estudiantesConAvance.length ? estudiantesConAvance.map(({ estudiante, progreso }) => (
                     <div key={estudiante.id}>
                       <div className="mb-1 flex items-center justify-between gap-3 text-sm">
@@ -181,7 +182,7 @@ export default function ViewInicioPersonal({ rol, setVistaActiva }: Props) {
                   )) : (
                     <p className="text-sm text-slate-500">Todavía no hay datos suficientes para mostrar el gráfico de avance.</p>
                   )}
-                </div>
+                </EntradaGrafico>
               </div>
             </section>
 
@@ -194,7 +195,7 @@ export default function ViewInicioPersonal({ rol, setVistaActiva }: Props) {
                   </div>
                   <p className="mt-2 text-sm text-slate-500">{completos} de {total} estudiantes con entrega completa.</p>
                   <div className="mt-4 h-3 overflow-hidden rounded-full bg-slate-100">
-                    <div className="h-full rounded-full bg-emerald-500 transition-all" style={{ width: `${porcentaje}%` }} />
+                    <div className="h-full rounded-full bg-emerald-500 motion-safe:transition-all" style={{ width: `${porcentaje}%` }} />
                   </div>
                   <button type="button" onClick={() => setVistaActiva("recepcion")} className="mt-5 flex items-center gap-2 text-sm font-bold text-emerald-700 hover:underline">
                     Ver recepciones <ArrowRight size={16} />

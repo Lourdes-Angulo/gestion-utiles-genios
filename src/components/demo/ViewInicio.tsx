@@ -1,3 +1,4 @@
+import { EntradaGrafico } from '../EntradaGrafico';
 /**
  * @license
  * SPDX-License-Identifier: Apache-2.0
@@ -222,27 +223,29 @@ export default function ViewInicio({ setVistaActiva }: ViewInicioProps) {
           </div>
 
           <div className="h-60 flex items-center justify-center relative">
-            <ResponsiveContainer width="100%" height="100%">
-              <PieChart>
-                <Pie
-                  data={dataEstadoStock}
-                  cx="50%"
-                  cy="50%"
-                  innerRadius={60}
-                  outerRadius={80}
-                  paddingAngle={5}
-                  dataKey="value"
-                >
-                  {dataEstadoStock.map((entry, index) => (
-                    <Cell key={`cell-${index}`} fill={entry.color} />
-                  ))}
-                </Pie>
-                <Tooltip
-                  formatter={(value) => [`${value} útiles`, 'Cantidad']}
-                  contentStyle={{ background: "#1e293b", color: "#f8fafc", borderRadius: "8px", fontSize: "12px", border: "none" }}
-                />
-              </PieChart>
-            </ResponsiveContainer>
+            <EntradaGrafico id="stock" direccion="suave" className="h-full w-full">
+              <ResponsiveContainer width="100%" height="100%">
+                <PieChart>
+                  <Pie isAnimationActive={false}
+                    data={dataEstadoStock}
+                    cx="50%"
+                    cy="50%"
+                    innerRadius={60}
+                    outerRadius={80}
+                    paddingAngle={5}
+                    dataKey="value"
+                  >
+                    {dataEstadoStock.map((entry, index) => (
+                      <Cell key={`cell-${index}`} fill={entry.color} />
+                    ))}
+                  </Pie>
+                  <Tooltip
+                    formatter={(value) => [`${value} útiles`, 'Cantidad']}
+                    contentStyle={{ background: "#1e293b", color: "#f8fafc", borderRadius: "8px", fontSize: "12px", border: "none" }}
+                  />
+                </PieChart>
+              </ResponsiveContainer>
+            </EntradaGrafico>
 
             {/* Center Summary Label */}
             <div className="absolute flex flex-col items-center">
@@ -276,22 +279,24 @@ export default function ViewInicio({ setVistaActiva }: ViewInicioProps) {
           </div>
 
           <div className="h-68">
-            <ResponsiveContainer width="100%" height="100%">
-              <BarChart data={dataRecibidosPorMes} margin={{ top: 10, right: 10, left: -20, bottom: 0 }}>
-                <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#f1f5f9" />
-                <XAxis dataKey="mes" tickLine={false} axisLine={false} tick={{ fill: "#94a3b8", fontSize: 11 }} />
-                <YAxis tickLine={false} axisLine={false} tick={{ fill: "#94a3b8", fontSize: 11 }} />
-                <Tooltip
-                  cursor={{ fill: '#f8fafc' }}
-                  contentStyle={{ background: "#1e293b", color: "#f8fafc", borderRadius: "8px", fontSize: "12px", border: "none" }}
-                />
-                <Bar dataKey="cantidad" name="Útiles Recibidos" fill="#c4b5fd" radius={[6, 6, 0, 0]}>
-                  {dataRecibidosPorMes.map((entry, index) => (
-                    <Cell key={`cell-${index}`} fill="#a7f3d0" />
-                  ))}
-                </Bar>
-              </BarChart>
-            </ResponsiveContainer>
+            <EntradaGrafico id="recibidos" direccion="vertical" className="h-full w-full">
+              <ResponsiveContainer width="100%" height="100%">
+                <BarChart data={dataRecibidosPorMes} margin={{ top: 10, right: 10, left: -20, bottom: 0 }}>
+                  <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#f1f5f9" />
+                  <XAxis dataKey="mes" tickLine={false} axisLine={false} tick={{ fill: "#94a3b8", fontSize: 11 }} />
+                  <YAxis tickLine={false} axisLine={false} tick={{ fill: "#94a3b8", fontSize: 11 }} />
+                  <Tooltip
+                    cursor={{ fill: '#f8fafc' }}
+                    contentStyle={{ background: "#1e293b", color: "#f8fafc", borderRadius: "8px", fontSize: "12px", border: "none" }}
+                  />
+                  <Bar isAnimationActive={false} dataKey="cantidad" name="Útiles Recibidos" fill="#c4b5fd" radius={[6, 6, 0, 0]}>
+                    {dataRecibidosPorMes.map((entry, index) => (
+                      <Cell key={`cell-${index}`} fill="#a7f3d0" />
+                    ))}
+                  </Bar>
+                </BarChart>
+              </ResponsiveContainer>
+            </EntradaGrafico>
           </div>
         </div>
 
@@ -309,15 +314,17 @@ export default function ViewInicio({ setVistaActiva }: ViewInicioProps) {
             </div>
           </div>
           <div className="h-60">
-            <ResponsiveContainer width="100%" height="100%">
-              <BarChart layout="vertical" data={dataMayorConsumo} margin={{ top: 10, right: 10, left: -10, bottom: 0 }}>
-                <CartesianGrid strokeDasharray="3 3" horizontal={false} stroke="#f1f5f9" />
-                <XAxis type="number" tickLine={false} axisLine={false} tick={{ fill: "#94a3b8", fontSize: 10 }} />
-                <YAxis dataKey="name" type="category" tickLine={false} axisLine={false} tick={{ fill: "#475569", fontSize: 10 }} width={80} />
-                <Tooltip contentStyle={{ background: "#1e293b", color: "#f8fafc", borderRadius: "8px", fontSize: "11px", border: "none" }} />
-                <Bar dataKey="consumo" fill="#34d399" radius={[0, 4, 4, 0]} />
-              </BarChart>
-            </ResponsiveContainer>
+            <EntradaGrafico id="consumo" direccion="horizontal" className="h-full w-full">
+              <ResponsiveContainer width="100%" height="100%">
+                <BarChart layout="vertical" data={dataMayorConsumo} margin={{ top: 10, right: 10, left: -10, bottom: 0 }}>
+                  <CartesianGrid strokeDasharray="3 3" horizontal={false} stroke="#f1f5f9" />
+                  <XAxis type="number" tickLine={false} axisLine={false} tick={{ fill: "#94a3b8", fontSize: 10 }} />
+                  <YAxis dataKey="name" type="category" tickLine={false} axisLine={false} tick={{ fill: "#475569", fontSize: 10 }} width={80} />
+                  <Tooltip contentStyle={{ background: "#1e293b", color: "#f8fafc", borderRadius: "8px", fontSize: "11px", border: "none" }} />
+                  <Bar isAnimationActive={false} dataKey="consumo" fill="#34d399" radius={[0, 4, 4, 0]} />
+                </BarChart>
+              </ResponsiveContainer>
+            </EntradaGrafico>
           </div>
         </div>
 
@@ -333,17 +340,19 @@ export default function ViewInicio({ setVistaActiva }: ViewInicioProps) {
             </div>
           </div>
           <div className="h-60">
-            <ResponsiveContainer width="100%" height="100%">
-              <LineChart data={dataProyeccion} margin={{ top: 15, right: 15, left: -20, bottom: 0 }}>
-                <CartesianGrid strokeDasharray="3 3" stroke="#f1f5f9" />
-                <XAxis dataKey="name" tickLine={false} axisLine={false} tick={{ fill: "#94a3b8", fontSize: 9 }} />
-                <YAxis tickLine={false} axisLine={false} tick={{ fill: "#94a3b8", fontSize: 10 }} />
-                <Tooltip contentStyle={{ background: "#1e293b", color: "#f8fafc", borderRadius: "8px", fontSize: "11px", border: "none" }} />
-                <Legend iconSize={8} wrapperStyle={{ fontSize: "10px", marginTop: "10px" }} />
-                <Line type="monotone" dataKey="actual" name="Stock Actual" stroke="#10b981" strokeWidth={3} activeDot={{ r: 6 }} />
-                <Line type="monotone" dataKey="proyectado" name="Demanda Est." stroke="#3b82f6" strokeWidth={3} strokeDasharray="5 5" />
-              </LineChart>
-            </ResponsiveContainer>
+            <EntradaGrafico id="demanda" direccion="horizontal" className="h-full w-full">
+              <ResponsiveContainer width="100%" height="100%">
+                <LineChart data={dataProyeccion} margin={{ top: 15, right: 15, left: -20, bottom: 0 }}>
+                  <CartesianGrid strokeDasharray="3 3" stroke="#f1f5f9" />
+                  <XAxis dataKey="name" tickLine={false} axisLine={false} tick={{ fill: "#94a3b8", fontSize: 9 }} />
+                  <YAxis tickLine={false} axisLine={false} tick={{ fill: "#94a3b8", fontSize: 10 }} />
+                  <Tooltip contentStyle={{ background: "#1e293b", color: "#f8fafc", borderRadius: "8px", fontSize: "11px", border: "none" }} />
+                  <Legend iconSize={8} wrapperStyle={{ fontSize: "10px", marginTop: "10px" }} />
+                  <Line isAnimationActive={false} type="monotone" dataKey="actual" name="Stock Actual" stroke="#10b981" strokeWidth={3} activeDot={{ r: 6 }} />
+                  <Line isAnimationActive={false} type="monotone" dataKey="proyectado" name="Demanda Est." stroke="#3b82f6" strokeWidth={3} strokeDasharray="5 5" />
+                </LineChart>
+              </ResponsiveContainer>
+            </EntradaGrafico>
           </div>
         </div>
 
@@ -356,27 +365,29 @@ export default function ViewInicio({ setVistaActiva }: ViewInicioProps) {
             </div>
           </div>
           <div className="h-60">
-            <ResponsiveContainer width="100%" height="100%">
-              <AreaChart data={dataEvolucion} margin={{ top: 15, right: 15, left: -20, bottom: 0 }}>
-                <defs>
-                  <linearGradient id="colorEntradas" x1="0" y1="0" x2="0" y2="1">
-                    <stop offset="5%" stopColor="#34d399" stopOpacity={0.3} />
-                    <stop offset="95%" stopColor="#34d399" stopOpacity={0} />
-                  </linearGradient>
-                  <linearGradient id="colorSalidas" x1="0" y1="0" x2="0" y2="1">
-                    <stop offset="5%" stopColor="#fb7185" stopOpacity={0.3} />
-                    <stop offset="95%" stopColor="#fb7185" stopOpacity={0} />
-                  </linearGradient>
-                </defs>
-                <CartesianGrid strokeDasharray="3 3" stroke="#f1f5f9" />
-                <XAxis dataKey="mes" tickLine={false} axisLine={false} tick={{ fill: "#94a3b8", fontSize: 10 }} />
-                <YAxis tickLine={false} axisLine={false} tick={{ fill: "#94a3b8", fontSize: 10 }} />
-                <Tooltip contentStyle={{ background: "#1e293b", color: "#f8fafc", borderRadius: "8px", fontSize: "11px", border: "none" }} />
-                <Legend iconSize={8} wrapperStyle={{ fontSize: "10px", marginTop: "10px" }} />
-                <Area type="monotone" dataKey="entradas" name="Entradas" stroke="#10b981" fillOpacity={1} fill="url(#colorEntradas)" />
-                <Area type="monotone" dataKey="salidas" name="Salidas" stroke="#f43f5e" fillOpacity={1} fill="url(#colorSalidas)" />
-              </AreaChart>
-            </ResponsiveContainer>
+            <EntradaGrafico id="evolucion" direccion="horizontal" className="h-full w-full">
+              <ResponsiveContainer width="100%" height="100%">
+                <AreaChart data={dataEvolucion} margin={{ top: 15, right: 15, left: -20, bottom: 0 }}>
+                  <defs>
+                    <linearGradient id="colorEntradas" x1="0" y1="0" x2="0" y2="1">
+                      <stop offset="5%" stopColor="#34d399" stopOpacity={0.3} />
+                      <stop offset="95%" stopColor="#34d399" stopOpacity={0} />
+                    </linearGradient>
+                    <linearGradient id="colorSalidas" x1="0" y1="0" x2="0" y2="1">
+                      <stop offset="5%" stopColor="#fb7185" stopOpacity={0.3} />
+                      <stop offset="95%" stopColor="#fb7185" stopOpacity={0} />
+                    </linearGradient>
+                  </defs>
+                  <CartesianGrid strokeDasharray="3 3" stroke="#f1f5f9" />
+                  <XAxis dataKey="mes" tickLine={false} axisLine={false} tick={{ fill: "#94a3b8", fontSize: 10 }} />
+                  <YAxis tickLine={false} axisLine={false} tick={{ fill: "#94a3b8", fontSize: 10 }} />
+                  <Tooltip contentStyle={{ background: "#1e293b", color: "#f8fafc", borderRadius: "8px", fontSize: "11px", border: "none" }} />
+                  <Legend iconSize={8} wrapperStyle={{ fontSize: "10px", marginTop: "10px" }} />
+                  <Area isAnimationActive={false} type="monotone" dataKey="entradas" name="Entradas" stroke="#10b981" fillOpacity={1} fill="url(#colorEntradas)" />
+                  <Area isAnimationActive={false} type="monotone" dataKey="salidas" name="Salidas" stroke="#f43f5e" fillOpacity={1} fill="url(#colorSalidas)" />
+                </AreaChart>
+              </ResponsiveContainer>
+            </EntradaGrafico>
           </div>
         </div>
 
