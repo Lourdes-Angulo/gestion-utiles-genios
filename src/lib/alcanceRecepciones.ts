@@ -28,7 +28,16 @@ export function filasRecepcion(
   const porMatricula = new Map(recepciones.filter(r => r.anio_id === anioId && r.matricula_id).map(r => [r.matricula_id, r]));
   const porId = new Map(fichas.map(e => [e.id, e]));
   const porAula = new Map(listasDelAnio.map(l => [`${l.nivel}/${l.grado}`, l]));
-  return matriculas.filter(m => m.anio_id === anioId && permiteAlcance(rol, alcance, m.nivel, m.grado)
+  const matriculasVisibles = new Map(matriculas.map(m => [m.id, m]));
+  // La consulta de recepciones ya pasó por su propia RLS. Si la matrícula no
+  // se devolvió por separado, se usan el nivel y grado validados al registrar.
+  const registrosDeRecepcion: Matricula[] = [];
+  for (const [id, r] of porMatricula) {
+    if (!id || matriculasVisibles.has(id) || !r.estudianteId || !r.grado ||
+        (r.nivel !== "Inicial" && r.nivel !== "Primaria")) continue;
+    registrosDeRecepcion.push({ id, anio_id: anioId, estudiante_id: r.estudianteId, nivel: r.nivel, grado: r.grado });
+  }
+  return [...matriculas, ...registrosDeRecepcion].filter(m => m.anio_id === anioId && permiteAlcance(rol, alcance, m.nivel, m.grado)
     && (!filtros.nivel || filtros.nivel === m.nivel) && (!filtros.grado || filtros.grado === m.grado)).flatMap(m => {
       const ficha = porId.get(m.estudiante_id);
       const registrada = porMatricula.get(m.id);
@@ -40,7 +49,7 @@ export function filasRecepcion(
         ...i, cantidadEsperada: i.cantidadRequerida, cantidadEntregada: 0,
       })) ?? [];
       return [{
-        id: m.id, estudianteId: m.estudiante_id, nivel: m.nivel, grado: m.grado, lista, recepcion, estado,
+        id: m.id, estudianteId: m.estudiante_id, codigo: ficha?.codigo, nivel: m.nivel, grado: m.grado, lista, recepcion, estado,
         estudiante: recepcion?.estudianteNombre || nombresAutorizados?.get(m.estudiante_id)
           || (ficha ? `${ficha.nombres} ${ficha.apellidos}`.trim() : m.estudiante_id),
         entregadoPor: recepcion?.entregadoPor || "No registrado",
