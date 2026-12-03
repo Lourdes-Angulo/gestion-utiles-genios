@@ -52,7 +52,7 @@ interface AppContextType {
 
   editarUtil: (util: UtilEscolar) => Promise<void>;
 
-  desactivarUtil: (id: string) => void;
+  eliminarUtil: (id: string) => Promise<void>;
   guardarListaUtil: (lista: ListaUtil) => Promise<void>;
 
   eliminarListaUtil: (id: string) => void;
@@ -633,28 +633,23 @@ export const AppProvider = ({ children, cliente, habilitado = false, idUsuario, 
     if (!utilActualizado) throw new Error("La actualización no afectó ningún útil. Comprueba los permisos.");
     setUtiles(prev => prev.map(u => u.id === util.id ? (utilActualizado as UtilEscolar) : u));
   };
-  const desactivarUtil = async (id: string) => {
-
-    const target = utiles.find(u => u.id === id);
-
-    if (!target) return;
-
-    const nuevoEstado = target.estado === "Activo" ? "Inactivo" : "Activo";
-    // Actualiza el estado en Supabase
-
-    const { error } = await supabase.from("utiles").update({ estado: nuevoEstado }).eq("id", id);
-
-    if (error) {
-
-      console.error("Error cambiando estado del útil:", error.message);
-
-      alert("No se pudo cambiar el estado del útil: " + error.message);
-
-      return;
-
+  const eliminarUtil = async (id: string) => {
+    if (!habilitado || !idUsuario || rolUsuario !== "Administrador") {
+      throw new Error("Solo un Administrador autenticado puede eliminar útiles.");
     }
-    setUtiles(prev => prev.map(u => u.id === id ? { ...u, estado: nuevoEstado } : u));
-
+    const { data, error } = await supabase.rpc("sigue_eliminar_util", { p_util_id: id });
+    if (error) {
+      if (error.code === "PGRST202" || error.code === "42883") {
+        throw new Error("La eliminación segura aún no está instalada en Supabase.");
+      }
+      if (error.code === "23503") throw new Error("El útil está vinculado a otro registro y no se puede eliminar.");
+      if (error.code === "42501") throw new Error("Tu sesión no tiene permiso para eliminar este útil.");
+      throw new Error("No se pudo eliminar el útil. " + error.message);
+    }
+    if (data !== id) throw new Error("Supabase no confirmó la eliminación del útil.");
+    setUtiles(prev => prev.filter(util => util.id !== id));
+    setPredicciones(prev => prev.filter(prediccion => prediccion.utilId !== id));
+    setRevision(v => v + 1);
   };
   const guardarListaUtil = async (lista: ListaUtil): Promise<void> => {
     if (rolUsuario === "Auxiliar") throw new Error("Auxiliar no puede modificar listas.");
@@ -897,7 +892,7 @@ export const AppProvider = ({ children, cliente, habilitado = false, idUsuario, 
 
         editarUtil,
 
-        desactivarUtil,
+        eliminarUtil,
         guardarListaUtil,
 
         eliminarListaUtil,
