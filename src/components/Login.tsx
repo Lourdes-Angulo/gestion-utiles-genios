@@ -1,3 +1,4 @@
+import { medirLectura } from '../lib/rendimientoLecturas';
 import React, { useState } from "react";
 import { useSignIn } from "@clerk/react";
 import { supabase } from "../lib/supabaseClient";
@@ -74,10 +75,10 @@ export default function Login({
         /^(DOC|AUX|ING)-\d{4,}$/.test(codigoNormalizado)
       ) {
         const { error: errorClerk } =
-          await signIn.password({
+          await medirLectura("inicio Clerk", () => signIn.password({
             identifier: codigoNormalizado.toLowerCase(),
             password: contrasenia,
-          });
+          }));
 
         if (errorClerk) {
           setErrorMsg(
@@ -94,12 +95,12 @@ export default function Login({
         }
 
         const { error: errorFinalizacion } =
-          await signIn.finalize({
+          await medirLectura("establecer sesión Clerk", () => signIn.finalize({
             navigate: () => {
               // App.tsx todavía debe integrar esta sesión
               // y exigir el cambio de contraseña.
             },
-          });
+          }));
 
         if (errorFinalizacion) {
           setErrorMsg(
@@ -122,7 +123,7 @@ export default function Login({
       // ADMINISTRADOR Y SECRETARÍA: SUPABASE AUTH
       // ===================================================
       const { data, error: errorFuncion } =
-          await supabase.functions.invoke(
+          await medirLectura("inicio por código", () => supabase.functions.invoke(
             "iniciar-sesion-codigo",
             {
               body: {
@@ -130,7 +131,7 @@ export default function Login({
                 contrasena: contrasenia,
               },
             }
-          );
+          ));
 
         if (
           errorFuncion ||
@@ -145,10 +146,10 @@ export default function Login({
         }
 
         const { data: inicio, error: errorSesion } =
-          await supabase.auth.setSession({
+          await medirLectura("establecer sesión Supabase", () => supabase.auth.setSession({
             access_token: data.access_token,
             refresh_token: data.refresh_token,
-          });
+          }));
 
         if (errorSesion || !inicio.session) {
           setErrorMsg(

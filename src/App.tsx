@@ -1,3 +1,4 @@
+import { medirLectura } from './lib/rendimientoLecturas';
 import { useCallback, useEffect, useState } from "react";
 import { useClerk } from "@clerk/react";
 import { useSupabaseClerk } from "./lib/useSupabaseClerk";
@@ -40,7 +41,7 @@ const INACTIVIDAD_MS = 10 * 60 * 1000;
 const ACTIVIDAD_KEY = "sigue:ultima_actividad";
 
 function MainLayout({ onLogout, rol }: Props) {
-  const { erroresLecturas, recargarDatos } = useApp();
+  const { erroresLecturas, recargarDatos, lecturasInicialesPendientes, solicitarMovimientos } = useApp();
   const [estudianteRecepcionId, setEstudianteRecepcionId] = useState<string | null>(null);
   const claveVista = `sigue:vista:${rol}`;
   const [vistaSolicitada, setVistaSolicitada] = useState(() => {
@@ -63,6 +64,9 @@ function MainLayout({ onLogout, rol }: Props) {
   };
   const { modo, seleccionado, errorPeriodos } = useConsultaAnual();
   const esPersonal = rol === "Profesora" || rol === "Auxiliar";
+  useEffect(() => {
+    if (esPersonal && modo !== "demo" && vistaActiva === "reportes") solicitarMovimientos();
+  }, [esPersonal, modo, vistaActiva, solicitarMovimientos]);
   const consultaAnual = vistaActiva === "estudiantes" && esPersonal ? modo === "demo"
     : requiereConsultaAnual(vistaActiva, modo, seleccionado);
   const [vistasMontadas, setVistasMontadas] = useState<string[]>([]);
@@ -80,7 +84,25 @@ function MainLayout({ onLogout, rol }: Props) {
     setVistaSolicitada("recepcion");
   };
 
+  const dependencias: Record<string, string[]> = {
+    inicio: esPersonal ? ["matriculas", "asignaciones", "estudiantes", "usuarios", "listas", "recepciones"] : [],
+    estudiantes: ["años", "matriculas", "estudiantes", "asignaciones", "usuarios"],
+    listas: ["años", "listas", "asignaciones", "usuarios", "utiles"],
+    utiles: ["años", "utiles", "listas", "asignaciones", "usuarios"],
+    recepcion: ["años", "matriculas", "listas", "recepciones", "estudiantes", "asignaciones", "usuarios"],
+    control_stock: ["años", "utiles", "movimientos", "listas"],
+    movimientos: ["años", "movimientos", "utiles"],
+    prediccion: ["años", "movimientos", "utiles"],
+    alertas: ["alertas", "utiles"],
+    reportes: ["años", "matriculas", "listas", "recepciones", "estudiantes", "asignaciones", "usuarios", "movimientos", "utiles"],
+    anios_escolares: ["años", "usuarios"],
+    mi_perfil: ["usuarios"],
+  };
+
   function renderVista(vista: string) {
+    if (modo !== "demo" && dependencias[vista]?.some(tabla => lecturasInicialesPendientes.includes(tabla))) {
+      return <p role="status" className="m-4 rounded-xl border border-emerald-100 bg-white p-4 text-sm text-emerald-900">Consultando datos del módulo…</p>;
+    }
     switch (vista) {
       case "inicio":
         return rol === "Profesora" || rol === "Auxiliar"
@@ -119,11 +141,13 @@ function MainLayout({ onLogout, rol }: Props) {
             </div>
           )}
           {modo === 'demo' && !consultaAnual && vistaActiva !== 'anios_escolares' && <p className="shrink-0 bg-amber-50 px-4 py-2 text-xs text-amber-900">Consulta anual en modo demostración. Este módulo institucional está pendiente de integración con la simulación.</p>}
-          {modo !== 'demo' && !seleccionado && vistasAnuales.includes(vistaActiva) && <p role="status" className="shrink-0 bg-amber-50 px-4 py-2 text-xs text-amber-900">{errorPeriodos || 'Integración anual pendiente. Registros operativos sin período verificado.'}</p>}
+          {modo !== 'demo' && !seleccionado && vistasAnuales.includes(vistaActiva) && !lecturasInicialesPendientes.includes('años') && <p role="status" className="shrink-0 bg-amber-50 px-4 py-2 text-xs text-amber-900">{errorPeriodos || 'Integración anual pendiente. Registros operativos sin período verificado.'}</p>}
           {vistasConFormulario.filter(vista => puedeAbrir(rol, vista)).map(vista => <div key={vista} hidden={vista !== vistaActiva || consultaAnual} style={{ display: vista !== vistaActiva || consultaAnual ? 'none' : undefined }} className="flex min-h-0 flex-1 flex-col overflow-hidden">
             {renderVista(vista)}
           </div>)}
-          {consultaAnual && <ConsultaPeriodo vista={vistaActiva} consultaEstudiantes={consultaEstudiantes} />}
+          {consultaAnual && (modo !== "demo" && dependencias[vistaActiva]?.some(tabla => lecturasInicialesPendientes.includes(tabla))
+            ? <p role="status" className="m-4 rounded-xl bg-white p-4 text-sm">Consultando el período escolar…</p>
+            : <ConsultaPeriodo vista={vistaActiva} consultaEstudiantes={consultaEstudiantes} />)}
         </main>
       </div>
     </div>
@@ -149,13 +173,13 @@ export default function App() {
   const identidadActual = esClerk ? `clerk:${clerkUserId}` : sesionSupabase ? `supabase:${sesionSupabase.user.id}` : null;
 
   const verificarSupabase = useCallback(async (session: Session): Promise<PerfilValidado> => {
-    const { data: auth, error: authError } = await supabase.auth.getUser();
+    const { data: auth, error: authError } = await medirLectura("validación de sesión Supabase", () => supabase.auth.getUser());
     if (authError || !auth.user || auth.user.id !== session.user.id) {
       throw new Error("No se pudo validar tu sesión de Supabase.");
     }
-    const { data, error } = await supabase.from("usuarios")
+    const { data, error } = await medirLectura("perfil Supabase", () => supabase.from("usuarios")
       .select("id, rol, estado, debe_cambiar_contrasena")
-      .eq("authUserId", auth.user.id).maybeSingle();
+      .eq("authUserId", auth.user.id).maybeSingle());
     if (error) throw new Error("No se pudo consultar tu perfil: " + error.message);
     if (!data || data.estado !== "Activo" || !esRolSIGUE(data.rol)) {
       throw new Error("Tu perfil no está activo o no tiene permisos configurados.");
@@ -164,9 +188,9 @@ export default function App() {
   }, []);
 
   const verificarClerk = useCallback(async (id: string): Promise<PerfilValidado> => {
-    const { data, error } = await supabaseClerk.from("usuarios")
+    const { data, error } = await medirLectura("perfil Clerk", () => supabaseClerk.from("usuarios")
       .select("id, rol, estado, debe_cambiar_contrasena")
-      .eq("clerk_user_id", id).maybeSingle();
+      .eq("clerk_user_id", id).maybeSingle());
     if (error) throw new Error("Supabase rechazó la consulta del perfil Clerk: " + error.message);
     if (!data || data.estado !== "Activo" || !esRolSIGUE(data.rol) || !["Profesora", "Auxiliar"].includes(data.rol)) {
       throw new Error("La cuenta de Clerk no tiene un perfil institucional activo de Profesora o Auxiliar.");
@@ -177,11 +201,15 @@ export default function App() {
   // INITIAL_SESSION evita que la aplicación decida antes de leer la sesión guardada.
   useEffect(() => {
     let activo = true;
+    const inicioRestauracion = performance.now();
     const { data: { subscription } } = supabase.auth.onAuthStateChange((evento, session) => {
       queueMicrotask(() => {
         if (!activo) return;
         setSesionSupabase(session);
-        if (evento === "INITIAL_SESSION") setSupabaseInicializado(true);
+        if (evento === "INITIAL_SESSION") {
+          if (import.meta.env.DEV) console.debug("[SIGUE rendimiento]", "restauración Supabase desde montaje", Math.round(performance.now() - inicioRestauracion), "ms");
+          setSupabaseInicializado(true);
+        }
       });
     });
     return () => { activo = false; subscription.unsubscribe(); };
@@ -260,7 +288,7 @@ export default function App() {
         if (activo) setVerificandoSesion(false);
       }
     };
-    void verificar();
+    queueMicrotask(() => { if (activo) void verificar(); });
     return () => { activo = false; };
   }, [clerkCargado, supabaseInicializado, identidadActual, identidadValidada, rol, perfilId, esClerk, clerkUserId, esDemoJaime, sesionSupabase?.user.id, verificarClerk, verificarSupabase, limpiarEstado, reintento]);
 
@@ -330,7 +358,7 @@ export default function App() {
   if (esDemoJaime) return <DemoJaime onLogout={() => void cerrarSesion()} />;
 
   return (
-    <AppProvider cliente={cliente} habilitado={permitirDatos} idUsuario={perfilId} rolUsuario={rol}>
+    <AppProvider key={JSON.stringify([identidadActual, perfilId, rol])} cliente={cliente} habilitado={permitirDatos} idUsuario={perfilId} rolUsuario={rol}>
       {esRutaRecuperacion ? <ViewRestablecerContrasena />
         : !autenticado ? <Login onLoginSuccess={() => { /* onAuthStateChange actualiza la sesión */ }} />
         : autenticado && perfilVigente && rol && requiereCambio
