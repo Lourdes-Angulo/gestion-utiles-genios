@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict';
+import { falloLecturaInstitucional, requiereCambioInstitucional, verificarActorLecturas } from '../src/lib/lecturasInstitucionales.ts';
+import { resolverPeriodo } from '../src/lib/consultaAnual.ts';
 import { readFile, readdir } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { test } from 'node:test';
@@ -17,6 +19,40 @@ import { grados, sugerirPromocion, validarEvaluacion } from '../src/lib/aniosEsc
 const adminSub = '00000000-0000-4000-8000-000000000001';
 const secretariaSub = '00000000-0000-4000-8000-000000000002';
 const directoraSub = '00000000-0000-4000-8000-000000000003';
+
+test('El año activo usa la asignación vigente si no existe una anual y Secretaría conserva acceso general', () => {
+  const activo = { id: 'actual', anio: 2026, estado: 'Activo' } as const;
+  const cerrado = { id: 'anterior', anio: 2025, estado: 'Cerrado' } as const;
+  const periodo = resolverPeriodo([cerrado, activo], '');
+  assert.equal(periodo?.anio, 2026);
+  const listas: ListaUtil[] = [
+    { id: 'a', anioEscolar: '2026', nivel: 'Inicial', grado: '3 años', items: [] },
+    { id: 'b', anioEscolar: '2026', nivel: 'Inicial', grado: '4 años', items: [] },
+    { id: 'c', anioEscolar: '2026', nivel: 'Primaria', grado: '2do Grado', items: [] },
+    { id: 'd', anioEscolar: '2025', nivel: 'Inicial', grado: '3 años', items: [] },
+  ];
+  const perfil = { nivel_asignado: 'Inicial', aula_asignada: '3 años' };
+  for (const [rol, ids] of [
+    ['Secretaria', ['a', 'b', 'c']], ['Profesora', ['a']], ['Auxiliar', ['a', 'b']],
+  ] as const) {
+    const alcance = alcanceMateriales(rol, periodo, [], rol === 'Secretaria' ? undefined : perfil);
+    assert.deepEqual(listasDelAlcance(listas, '2026', rol, alcance).map(l => l.id), ids);
+  }
+  assert.equal(alcanceMateriales('Auxiliar', cerrado, [], perfil).asignado, false);
+});
+
+test('Una sesión sin identidad validada o una lectura rechazada no se confunden con datos vacíos', () => {
+  assert.equal(verificarActorLecturas('perfil-sec', 'perfil-sec', null), '');
+  assert.match(verificarActorLecturas('perfil-sec', null, null), /no reconoce esta sesión/);
+  assert.match(verificarActorLecturas('perfil-sec', 'otro-perfil', null), /no reconoce esta sesión/);
+  const rechazo = { code: '42501', message: 'permission denied' };
+  assert.match(verificarActorLecturas('perfil-sec', null, rechazo), /Identidad institucional.*42501/);
+  assert.match(falloLecturaInstitucional('Listas', rechazo), /^Listas \[42501\]/);
+  assert.equal(falloLecturaInstitucional('Listas', null), '');
+  assert.equal(requiereCambioInstitucional(false), false);
+  assert.equal(requiereCambioInstitucional(true), true);
+  assert.throws(() => requiereCambioInstitucional(null), /no tiene configurado el estado de cambio/);
+});
 const migracionMateriales = '20261201_02_alcance_materiales.sql';
 
 async function prepararBase(aplicarMateriales = true) {
@@ -733,6 +769,59 @@ test('RLS de recepciones limita lecturas directas por matrícula y permite el al
   assert.deepEqual(await visibles(), ['e2']);
   assert.equal((await db.query('select * from public.sigue_nombres_matriculas($1)', [historico])).rows.length, 0);
   await assert.rejects(db.query("select public.sigue_guardar_recepcion_anual('e1','{}')"), /fuera de su nivel o aula/);
+
+  // Reproduce por separado el caso en el que la lectura directa de matrículas
+  // se restringe, aunque las recepciones pertenezcan a la asignación.
+  await db.exec('reset role');
+  await db.exec(`create policy prueba_matriculas_ocultas on public.matriculas as restrictive
+    for select to authenticated using (public.sigue_rol_anios()='Administrador')`);
+  await identidad(db, 'user_docente');
+  assert.equal(await visibles(), null);
+  await identidad(db, 'user_auxiliar');
+  assert.equal(await visibles(), null);
+  await db.exec('reset role');
+  const correccion = new URL('../supabase/migrations/20261203_01_desacoplar_lectura_recepcion_rls.sql', import.meta.url);
+  const invariantes = () => escalar(db, `select jsonb_build_object(
+    'matriculas', (select jsonb_agg(to_jsonb(t) order by id) from public.matriculas t),
+    'recepciones', (select jsonb_agg(to_jsonb(t) order by id) from public.recepciones t),
+    'movimientos', (select jsonb_agg(to_jsonb(t) order by id) from public.movimientos t),
+    'catalogo', (select jsonb_agg(to_jsonb(t) order by id) from public.utiles t),
+    'stock', (select jsonb_agg(to_jsonb(t) order by to_jsonb(t)) from public.evaluaciones_stock t)
+  )`);
+  const estadoAnterior = await invariantes();
+  const funcionAnterior = await escalar(db, "select pg_get_functiondef('public.sigue_puede_leer_recepcion_matricula(uuid,uuid,text)'::regprocedure)");
+  const sqlCorreccion = await readFile(correccion, 'utf8');
+  await db.exec('drop policy sigue_limitar_recepcion_por_matricula on public.recepciones');
+  await assert.rejects(db.exec(sqlCorreccion), /Faltan los prerrequisitos/);
+  await db.exec('rollback');
+  await db.exec(`create policy sigue_limitar_recepcion_por_matricula on public.recepciones
+    as restrictive for select to authenticated using (
+      public.sigue_puede_leer_recepcion_matricula(anio_id, matricula_id, "estudianteId"::text)
+    )`);
+  await db.exec(sqlCorreccion);
+  assert.deepEqual(await invariantes(), estadoAnterior);
+  await identidad(db, 'user_docente');
+  assert.deepEqual(await visibles(), ['e1','e3']);
+  assert.equal(await escalar(db, 'select count(*)::int from public.matriculas'), 0);
+  const diagnostico = await readFile(new URL('../supabase/verificar_acceso_publicacion_filtros.sql', import.meta.url), 'utf8');
+  const conteos = (await db.exec(diagnostico)).flatMap(resultado => resultado.rows) as { fuente: string; visibles: number | string }[];
+  assert.equal(Number(conteos.find(fila => fila.fuente === 'recepciones_directas')?.visibles), 2);
+  assert.ok(!conteos.some(fila => fila.fuente === 'recepciones'), 'El JOIN no debe confundirse con la lectura directa');
+  await identidad(db, 'user_auxiliar');
+  assert.deepEqual(await visibles(), ['e2']);
+  const datosRecepciones = (await db.query<Recepcion>('select * from public.recepciones')).rows;
+  const periodoActual = { id: activo, anio: 2026, estado: 'Activo' } as const;
+  const alcanceAuxiliar = alcanceMateriales('Auxiliar', periodoActual, [], { nivel_asignado: 'Primaria' });
+  assert.deepEqual(filasRecepcion(activo, 'Auxiliar', alcanceAuxiliar, filtrosIniciales, [], datosRecepciones, [], [])
+    .map(f => f.estudianteId), ['e2']);
+  assert.deepEqual(filasRecepcion(activo, 'Auxiliar', alcanceAuxiliar, { ...filtrosIniciales, grado: '3er Grado' }, [], datosRecepciones, [], []), []);
+  await db.exec('reset role');
+  const reversion = new URL('../supabase/reversion_20261203_01_lectura_recepciones.sql', import.meta.url);
+  await db.exec(await readFile(reversion, 'utf8'));
+  assert.equal(await escalar(db, "select pg_get_functiondef('public.sigue_puede_leer_recepcion_matricula(uuid,uuid,text)'::regprocedure)"), funcionAnterior);
+  assert.deepEqual(await invariantes(), estadoAnterior);
+  await identidad(db, 'user_auxiliar');
+  assert.equal(await visibles(), null);
 });
 
 test('Estudiantes muestra el botón a un Administrador autenticado con 2026 activo', async () => {
@@ -1088,4 +1177,51 @@ test('La sesión conserva el temporizador de diez minutos y la identidad de Main
   assert.match(app,/function MainLayout\(/);
   assert.doesNotMatch(app,/key=\{.*(?:token|sesionSupabase|session).*\}/);
   // Comprobación de código. La persistencia real de formularios requiere además QA de navegador.
+});
+
+test('El directorio de personal utiliza el alcance del año cerrado y ofrece fichas de solo lectura', async () => {
+  const require = createRequire(import.meta.url);
+  async function cargar(nombre: string, dependencias: Record<string, unknown> = {}) {
+    const original = await readFile(new URL(`../src/components/${nombre}.tsx`, import.meta.url), 'utf8');
+    const { outputText } = ts.transpileModule(original, {
+      compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX, target: ts.ScriptTarget.ES2022 },
+    });
+    const exports = { default: undefined as unknown as ComponentType };
+    new Function('exports', 'require', outputText)(exports, (id: string) => id in dependencias ? dependencias[id] : require(id));
+    return exports.default;
+  }
+  const cerrado = { id: '2025', anio: 2025, estado: 'Cerrado' } as const;
+  const inscripciones: Matricula[] = [
+    { id: 'anterior', anio_id: '2025', estudiante_id: 'a', nivel: 'Inicial', grado: '3 años' },
+    { id: 'otro-grado', anio_id: '2025', estudiante_id: 'b', nivel: 'Inicial', grado: '4 años' },
+    { id: 'otro-nivel', anio_id: '2025', estudiante_id: 'c', nivel: 'Primaria', grado: '1er Grado' },
+    { id: 'actual', anio_id: '2026', estudiante_id: 'd', nivel: 'Inicial', grado: '3 años' },
+  ];
+  const fichas = [{ id: 'a', codigo: 'EST-001', nombres: 'Ana', apellidos: 'Prueba', dni: 'DOCUMENTO-PRIVADO' }] as unknown as Estudiante[];
+  const nombres = new Map([['b','Otro grado'],['c','Otro nivel'],['d','Año actual']]);
+  const Filtros = await cargar('FiltrosRecepciones');
+  for (const rol of ['Profesora','Auxiliar'] as const) {
+    const alcance = alcanceMateriales(rol, cerrado, [{ anio_id: '2025', nivel: 'Inicial', grado: '3 años' }]);
+    const filas = filasRecepcion(cerrado.id, rol, alcance, filtrosIniciales, inscripciones, [], fichas, [], nombres);
+    const Vista = await cargar('ViewEstudiantesAsignados', {
+      '../lib/useAlcanceRecepciones': { useAlcanceRecepciones: () => ({
+        rol, alcance, seleccionado: cerrado, periodos: [cerrado], grados: ['3 años','4 años'], filas,
+        consultaRecepciones: { lista: true, error: '' },
+      }) },
+      '../lib/alcanceRecepciones': { filtrosIniciales, resumenEntregas },
+      './FiltrosRecepciones': { default: Filtros },
+    });
+    const html = renderToStaticMarkup(createElement(Vista));
+    assert.match(html, /Solo lectura/);
+    assert.match(html, /EST-001/);
+    assert.match(html, /Ver ficha de Ana Prueba/);
+    assert.match(html, /2025 · Cerrado/);
+    assert.doesNotMatch(html, /DOCUMENTO-PRIVADO|Otro nivel|Año actual|Registrar estudiante|Editar estudiante|Eliminar estudiante/);
+    if (rol === 'Auxiliar') {
+      assert.match(html, /Otro grado/);
+      assert.match(html, /Grado<select/);
+    } else {
+      assert.doesNotMatch(html, /Otro grado|Grado<select/);
+    }
+  }
 });

@@ -37,8 +37,9 @@ export function useAlcanceRecepciones() {
   const grado = rol !== "Profesora" && grados.includes(filtros.grado) ? filtros.grado : "";
   const efectivos = { nivel, grado, estado: filtros.estado };
   const listasDelPeriodo = listasDelAlcance(listas, String(seleccionado?.anio ?? ""), rol, alcance);
-  const filas = seleccionado && consultaRecepciones.lista && !consultaRecepciones.error
+  const filasConsultadas = seleccionado && consultaRecepciones.lista && (!consultaRecepciones.error || consultaRecepciones.recepcionesDisponibles)
     ? filasRecepcion(seleccionado.id, rol, alcance, efectivos, matriculas, recepcionesAnuales, estudiantes, listasDelPeriodo,
       nombres?.anioId === anioId && nombres?.sesion === idSesion ? nombres?.datos : undefined) : [];
+  const filas = consultaRecepciones.error ? filasConsultadas.filter(fila => fila.recepcion) : filasConsultadas;
   return { rol, alcance, seleccionado, seleccionar, periodos, filtros: efectivos, setFiltros, grados, filas, listasDelPeriodo, consultaRecepciones };
 }

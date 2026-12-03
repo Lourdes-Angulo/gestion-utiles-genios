@@ -2,7 +2,8 @@ import { useCallback, useEffect, useState } from "react";
 import { useClerk } from "@clerk/react";
 import { useSupabaseClerk } from "./lib/useSupabaseClerk";
 import type { Session } from "@supabase/supabase-js";
-import { AppProvider } from "./context/AppContext";
+import { AppProvider, useApp } from "./context/AppContext";
+import { requiereCambioInstitucional } from "./lib/lecturasInstitucionales";
 import { supabase } from "./lib/supabaseClient";
 import Sidebar from "./components/Sidebar";
 import Header from "./components/Header";
@@ -39,6 +40,7 @@ const INACTIVIDAD_MS = 10 * 60 * 1000;
 const ACTIVIDAD_KEY = "sigue:ultima_actividad";
 
 function MainLayout({ onLogout, rol }: Props) {
+  const { erroresLecturas, recargarDatos } = useApp();
   const [estudianteRecepcionId, setEstudianteRecepcionId] = useState<string | null>(null);
   const claveVista = `sigue:vista:${rol}`;
   const [vistaSolicitada, setVistaSolicitada] = useState(() => {
@@ -86,7 +88,7 @@ function MainLayout({ onLogout, rol }: Props) {
           : <ViewInicio setVistaActiva={setVistaActiva} />;
       case "anios_escolares": return <ViewAniosEscolares />;
       case "estudiantes": return esPersonal
-        ? <ViewEstudiantesAsignados onVerLista={abrirRecepcionEstudiante} />
+        ? <ViewEstudiantesAsignados />
         : <ViewEstudiantes onVerLista={abrirRecepcionEstudiante} />;
       case "utiles": return <ViewUtiles />;
       case "listas": return <ViewListasUtiles />;
@@ -110,6 +112,12 @@ function MainLayout({ onLogout, rol }: Props) {
       <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
         <Header vistaActiva={vistaActiva} setVistaActiva={setVistaActiva} />
         <main className="relative flex min-h-0 flex-1 flex-col overflow-hidden">
+          {modo !== "demo" && erroresLecturas.length > 0 && (
+            <div role="alert" className="shrink-0 space-y-1 border-b border-amber-200 bg-amber-50 px-4 py-2 text-xs text-amber-900">
+              {erroresLecturas.map(aviso => <p key={aviso}>{aviso}</p>)}
+              <button type="button" onClick={recargarDatos} className="font-semibold underline">Reintentar consulta</button>
+            </div>
+          )}
           {modo === 'demo' && !consultaAnual && vistaActiva !== 'anios_escolares' && <p className="shrink-0 bg-amber-50 px-4 py-2 text-xs text-amber-900">Consulta anual en modo demostración. Este módulo institucional está pendiente de integración con la simulación.</p>}
           {modo !== 'demo' && !seleccionado && vistasAnuales.includes(vistaActiva) && <p role="status" className="shrink-0 bg-amber-50 px-4 py-2 text-xs text-amber-900">{errorPeriodos || 'Integración anual pendiente. Registros operativos sin período verificado.'}</p>}
           {vistasConFormulario.filter(vista => puedeAbrir(rol, vista)).map(vista => <div key={vista} hidden={vista !== vistaActiva || consultaAnual} style={{ display: vista !== vistaActiva || consultaAnual ? 'none' : undefined }} className="flex min-h-0 flex-1 flex-col overflow-hidden">
@@ -152,7 +160,7 @@ export default function App() {
     if (!data || data.estado !== "Activo" || !esRolSIGUE(data.rol)) {
       throw new Error("Tu perfil no está activo o no tiene permisos configurados.");
     }
-    return { id: data.id, rol: data.rol, requiereCambio: data.debe_cambiar_contrasena === true };
+    return { id: data.id, rol: data.rol, requiereCambio: requiereCambioInstitucional(data.debe_cambiar_contrasena) };
   }, []);
 
   const verificarClerk = useCallback(async (id: string): Promise<PerfilValidado> => {
@@ -163,7 +171,7 @@ export default function App() {
     if (!data || data.estado !== "Activo" || !esRolSIGUE(data.rol) || !["Profesora", "Auxiliar"].includes(data.rol)) {
       throw new Error("La cuenta de Clerk no tiene un perfil institucional activo de Profesora o Auxiliar.");
     }
-    return { id: data.id, rol: data.rol, requiereCambio: data.debe_cambiar_contrasena === true };
+    return { id: data.id, rol: data.rol, requiereCambio: requiereCambioInstitucional(data.debe_cambiar_contrasena) };
   }, [supabaseClerk]);
 
   // INITIAL_SESSION evita que la aplicación decida antes de leer la sesión guardada.

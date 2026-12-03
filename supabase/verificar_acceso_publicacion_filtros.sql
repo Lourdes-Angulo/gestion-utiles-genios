@@ -8,7 +8,14 @@ WITH identidad AS (
          public.sigue_rol_anios() AS rol
 ),
 alcance AS (
-  SELECT 'matriculas' AS fuente, a.anio, m.nivel, m.grado, count(*) AS visibles
+  -- Replica el SELECT directo de AppContext. Un conteo de cero es distinto
+  -- de un error SQL y de una recepción descartada por un JOIN posterior.
+  SELECT 'recepciones_directas' AS fuente, NULL::integer AS anio,
+    NULL::text AS nivel, NULL::text AS grado, count(*) AS visibles
+  FROM identidad i CROSS JOIN public.recepciones r
+  WHERE i.verificado HAVING EXISTS (SELECT 1 FROM identidad WHERE verificado)
+  UNION ALL
+  SELECT 'matriculas', a.anio, m.nivel, m.grado, count(*)
   FROM identidad i, public.matriculas m JOIN public.anios_escolares a ON a.id = m.anio_id
   WHERE i.verificado GROUP BY a.anio, m.nivel, m.grado
   UNION ALL
