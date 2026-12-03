@@ -74,6 +74,124 @@ async function escalar(db: PGlite, sql: string) {
   return Object.values(resultado.rows[0])[0];
 }
 
+test('Eliminar un útil exige Administrador, RLS, stock cero y ausencia de vínculos', async t => {
+  const db = await prepararBase();
+  t.after(() => db.close());
+  await db.exec(`
+    alter table public.utiles enable row level security;
+    create policy prueba_lectura_util on public.utiles for select to authenticated
+      using (public.sigue_actor_anios() is not null);
+    create policy sigue_eliminar_admin on public.utiles for delete to authenticated
+      using (public.sigue_rol_anios()='Administrador' and id <> 'sin-permiso');
+    create function auth.uid() returns uuid language sql stable as
+      $$ select (auth.jwt()->>'sub')::uuid $$;
+    alter table public.auditoria add column usuario_auth_id uuid, add column accion text,
+      add column tabla_afectada text, add column registro_id text, add column fecha_hora timestamptz,
+      add column campos_modificados text[], add column detalle jsonb;
+    create table public.alertas(id text primary key, "utilId" text);
+    insert into public.utiles(id,nombre,"stockActual","stockMinimo") values
+      ('libre','Lapicero ficticio',0,0), ('sin-permiso','Oculto para DELETE',0,0),
+      ('lista','Lista',0,0), ('recepcion','Recepción',0,0), ('movimiento','Movimiento',0,0), ('alerta','Alerta',0,0);
+    insert into public.alertas values ('a1','alerta');
+  `);
+  await identidad(db, adminSub);
+  const anio = (await operar(db,'crear',{ anio:2026,fecha_inicio:'2026-03-01',fecha_fin:'2026-12-20' })).id!;
+  await operar(db,'matricular',{ anio_id:anio,estudiante_id:'e1',nivel:'Inicial',grado:'3 años' });
+  await operar(db,'activar',{ anio_id:anio,confirmado:true });
+  await db.exec('reset role');
+  await db.exec(`
+    insert into public.listas_utiles values ('l2','2026','Inicial','4 años','[{"utilId":"lista"}]');
+    insert into public.recepciones(id,"estudianteId",items) values ('r1','e1','[{"utilId":"recepcion"}]');
+    insert into public.movimientos(id,"utilId") values ('m1','movimiento');
+  `);
+  for (const archivo of ['20261011_funcion_auditoria.sql','20261202_02_eliminar_util_sin_dependencias.sql']) {
+    await db.exec(await readFile(new URL(`../supabase/migrations/${archivo}`, import.meta.url), 'utf8'));
+  }
+  await db.exec(`create trigger prueba_auditoria_delete after delete on public.utiles
+    for each row execute function public.registrar_auditoria()`);
+  const borrar = (id: string) => db.query<{ id: string }>('select public.sigue_eliminar_util($1) as id', [id]);
+  for (const sujeto of [directoraSub, secretariaSub, 'user_docente', 'user_auxiliar']) {
+    await identidad(db, sujeto);
+    await assert.rejects(borrar('libre'), /Administrador activo/);
+  }
+  await identidad(db, adminSub);
+  for (const [id, error] of [
+    ['u1', /stock actual igual a cero/], ['lista', /lista escolar/],
+    ['recepcion', /asociado a una recepción/], ['movimiento', /movimientos de inventario/],
+    ['alerta', /alertas registradas/], ['sin-permiso', /No se eliminó el útil/],
+  ] as const) await assert.rejects(borrar(id), error);
+  await assert.rejects(db.exec("delete from public.utiles where id='lista'"), /lista escolar/);
+  assert.equal((await borrar('libre')).rows[0].id, 'libre');
+  await assert.rejects(borrar('libre'), /No se eliminó el útil/);
+  assert.equal(await escalar(db, "select count(*)::int from public.utiles where id='libre'"), 0);
+  assert.equal(await escalar(db, `select count(*)::int from public.auditoria
+    where registro_id='libre' and accion='DELETE' and usuario_auth_id='${adminSub}'`), 1);
+});
+
+test('La papelera del catálogo original pide confirmación y solo está disponible para Administrador', async () => {
+  const archivo = await readFile(new URL('../src/components/ViewUtiles.tsx', import.meta.url), 'utf8');
+  const { outputText } = ts.transpileModule(archivo, {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX, target: ts.ScriptTarget.ES2022 },
+  });
+  const require = createRequire(import.meta.url);
+  const eliminados: string[] = [];
+  const confirmaciones: string[] = [];
+  let aceptar = false;
+  const app = {
+    rolSesion: 'Administrador', idSesion: 'admin',
+    utiles: [{ id: 'u1', nombre: 'Lapicero ficticio', stockActual: 0, stockMinimo: 0, categoria: 'Escritura',
+      codigo: 'U1', ubicación: 'A1', unidadMedida: 'Unidad' }],
+    eliminarUtil: async (id: string) => { eliminados.push(id); },
+  };
+  const dependencias: Record<string, unknown> = {
+    react: { useState: (initial: unknown) => [initial, () => {}] },
+    '../lib/useSupabaseClerk': { useSupabaseClerk: () => ({}) },
+    '../lib/supabaseClient': { supabase: {} },
+    '../context/AppContext': { useApp: () => app },
+    './SelectorUnidadMedida': { default: () => null },
+  };
+  const exports = { default: () => undefined as unknown };
+  new Function('exports', 'require', 'window', outputText)(exports,
+    (id: string) => id in dependencias ? dependencias[id] : require(id),
+    { confirm: (mensaje: string) => { confirmaciones.push(mensaje); return aceptar; } });
+  function botonEliminar(nodo: unknown): (() => void) | undefined {
+    if (Array.isArray(nodo)) return nodo.map(botonEliminar).find(Boolean);
+    if (!nodo || typeof nodo !== 'object' || !('props' in nodo)) return undefined;
+    const props = nodo.props as { 'aria-label'?: string; onClick?: () => void; children?: unknown };
+    return props['aria-label'] === 'Eliminar Lapicero ficticio' ? props.onClick : botonEliminar(props.children);
+  }
+  const boton = botonEliminar(exports.default());
+  assert.ok(boton);
+  boton();
+  assert.match(confirmaciones[0], /Lapicero ficticio/);
+  assert.deepEqual(eliminados, []);
+  aceptar = true;
+  boton();
+  assert.deepEqual(eliminados, ['u1']);
+  app.rolSesion = 'Secretaria';
+  assert.equal(botonEliminar(exports.default()), undefined);
+});
+
+test('La RPC usa el tipo de la columna de útiles y admite una clave UUID', async t => {
+  const db = new PGlite();
+  t.after(() => db.close());
+  await db.exec(
+    "create role anon; create role authenticated; " +
+    "create function public.sigue_rol_anios() returns text language sql stable as $$ select 'Administrador'::text $$; " +
+    "create table public.utiles(id uuid primary key, \"stockActual\" integer); " +
+    "create table public.listas_utiles(items jsonb); create table public.recepciones(items jsonb); " +
+    "create table public.movimientos(\"utilId\" text); " +
+    "create table public.evaluaciones_stock(util_id uuid); " +
+    "create table public.detalle_cierre_stock(util_id uuid); " +
+    "create table public.bajas_inventario(util_id uuid); " +
+    "insert into public.utiles values ('00000000-0000-4000-8000-000000000099',0);"
+  );
+  await db.exec(await readFile(new URL('../supabase/migrations/20261202_02_eliminar_util_sin_dependencias.sql', import.meta.url), 'utf8'));
+  await assert.rejects(db.query("select public.sigue_eliminar_util('no-es-uuid')"), /Identificador de útil inválido/);
+  assert.equal(await escalar(db, "select public.sigue_eliminar_util('00000000-0000-4000-8000-000000000099')"),
+    '00000000-0000-4000-8000-000000000099');
+});
+
 test('Sugerencias individuales de todos los grados y evaluación física', () => {
   for (let i = 0; i < grados.length - 1; i++) assert.equal(sugerirPromocion(i < 3 ? 'Inicial' : 'Primaria', grados[i])?.grado, grados[i + 1]);
   assert.equal(sugerirPromocion('Primaria','6to Grado')?.egresa, true);

@@ -59,7 +59,8 @@ const NOMBRES_MES = ["Ene", "Feb", "Mar", "Abr", "May", "Jun", "Jul", "Ago", "Se
 
 // Guarda el último análisis de IA para que no se borre al cambiar de módulo
 // (se mantiene durante toda la sesión; se regenera al recargar la página).
-let cacheAnalisisIA: AnalisisIA | null = null;
+type AnalisisCatalogo = { clave: string; resultado: AnalisisIA };
+let cacheAnalisisIA: AnalisisCatalogo | null = null;
 
 export default function ViewPrediccion() {
   const { utiles, movimientos } = useApp();
@@ -143,7 +144,9 @@ export default function ViewPrediccion() {
 
   // Estado del análisis con IA
   const [analizandoIA, setAnalizandoIA] = useState(false);
-  const [resultadoIA, setResultadoIA] = useState<AnalisisIA | null>(cacheAnalisisIA);
+  const claveCatalogo = JSON.stringify(predicciones.map(p => p.utilId).sort());
+  const [analisisCatalogo, setAnalisisCatalogo] = useState(cacheAnalisisIA);
+  const resultadoIA = analisisCatalogo?.clave === claveCatalogo ? analisisCatalogo.resultado : null;
   const [errorIA, setErrorIA] = useState("");
 
   const handleAnalizarIA = async () => {
@@ -171,8 +174,9 @@ export default function ViewPrediccion() {
       if (error || !data || data.error) {
         setErrorIA("No se pudo generar el análisis. Intenta de nuevo en un momento.");
       } else {
-        cacheAnalisisIA = data as AnalisisIA;
-        setResultadoIA(data as AnalisisIA);
+        const analisis = { clave: claveCatalogo, resultado: data as AnalisisIA };
+        cacheAnalisisIA = analisis;
+        setAnalisisCatalogo(analisis);
       }
     } catch (e) {
       setErrorIA("Ocurrió un error al generar el análisis.");

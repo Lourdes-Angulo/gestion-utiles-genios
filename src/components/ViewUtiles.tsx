@@ -57,7 +57,8 @@ export default function ViewUtiles() {
 
     editarUtil,
 
-    desactivarUtil,
+    eliminarUtil,
+    idSesion,
 
     usuarioActivo,
     rolSesion: rol
@@ -95,6 +96,7 @@ export default function ViewUtiles() {
   const [guardandoUnidad, setGuardandoUnidad] = useState(false);
   const [ofrecerGuardarSinFoto, setOfrecerGuardarSinFoto] = useState(false);
   const [errorGuardado, setErrorGuardado] = useState("");
+  const [eliminandoId, setEliminandoId] = useState<string | null>(null);
 
   const [formUbicacion, setFormUbicacion] = useState("");
   const [formImagen, setFormImagen] = useState<string | null>(null);
@@ -152,6 +154,26 @@ export default function ViewUtiles() {
   const puedeGestionar = puedeCrearUnidad || rol === "Profesora";
   const esAdmin = rol === "Administrador";
   const puedeEditar = puedeGestionar;
+
+  async function confirmarEliminacion(util: UtilEscolar) {
+    if (!esAdmin || !idSesion || eliminandoId) return;
+    setErrorGuardado("");
+    setMensajeExito("");
+    if (util.stockActual !== 0) {
+      setErrorGuardado(`No puedes eliminar «${util.nombre}» mientras tenga stock.`);
+      return;
+    }
+    if (!window.confirm(`¿Eliminar definitivamente «${util.nombre}» del catálogo?`)) return;
+    setEliminandoId(util.id);
+    try {
+      await eliminarUtil(util.id);
+      setMensajeExito(`«${util.nombre}» se eliminó del catálogo.`);
+    } catch (error) {
+      setErrorGuardado(error instanceof Error ? error.message : "No se pudo eliminar el útil.");
+    } finally {
+      setEliminandoId(null);
+    }
+  }
 
 
 
@@ -323,7 +345,7 @@ export default function ViewUtiles() {
       {errorGuardado && <div role="alert" className="rounded-xl border border-red-200 bg-red-50 p-4 text-xs font-semibold text-red-700">{errorGuardado}</div>}
       {mensajeExito && (
 
-        <div className="bg-emerald-50 border border-emerald-200 text-emerald-800 p-4 rounded-xl flex items-center gap-3 shadow-xs animate-fade-in">
+        <div role="status" className="bg-emerald-50 border border-emerald-200 text-emerald-800 p-4 rounded-xl flex items-center gap-3 shadow-xs animate-fade-in">
 
           <Package className="w-5 h-5 text-emerald-600" />
 
@@ -482,7 +504,12 @@ export default function ViewUtiles() {
                   <div className="flex items-center gap-1 shrink-0">
                     <button type="button" onClick={() => handleVerDetalle(ut)} title="Ver detalles" aria-label={`Ver detalles de ${ut.nombre}`} className="p-1.5 text-slate-500 hover:text-emerald-700 hover:bg-emerald-50 rounded-lg"><Eye className="w-4 h-4" /></button>
                     {puedeEditar && <button type="button" onClick={() => handleAbrirEdicion(ut)} title="Editar" aria-label={`Editar ${ut.nombre}`} className="p-1.5 text-slate-500 hover:text-blue-700 hover:bg-blue-50 rounded-lg"><Edit2 className="w-4 h-4" /></button>}
-                    {puedeEditar && esAdmin && <button type="button" onClick={() => desactivarUtil(ut.id)} title={ut.estado === "Activo" ? "Desactivar" : "Activar"} aria-label={`${ut.estado === "Activo" ? "Desactivar" : "Activar"} ${ut.nombre}`} className="p-1.5 text-slate-500 hover:text-rose-700 hover:bg-rose-50 rounded-lg"><Trash2 className="w-4 h-4" /></button>}
+                    {puedeEditar && esAdmin && idSesion && <button type="button"
+                      onClick={() => void confirmarEliminacion(ut)} disabled={eliminandoId !== null}
+                      title="Eliminar" aria-label={`Eliminar ${ut.nombre}`} aria-busy={eliminandoId === ut.id}
+                      className="rounded-lg p-1.5 text-rose-600 hover:bg-rose-50 hover:text-rose-700 disabled:opacity-50">
+                      <Trash2 className="w-4 h-4" />
+                    </button>}
                   </div>
                 </div>
               </article>
