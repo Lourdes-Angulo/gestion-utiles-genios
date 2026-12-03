@@ -1225,3 +1225,36 @@ test('El directorio de personal utiliza el alcance del año cerrado y ofrece fic
     }
   }
 });
+
+test('Las lecturas paginadas pueden completarse por separado y conservan los errores', async () => {
+  const { leerFilasInstitucionales } = await import('../src/lib/rendimientoLecturas.ts');
+  const rangos: string[] = [];
+  let terminarMovimientos!: () => void;
+  const pendiente = new Promise<void>(resolve => { terminarMovimientos = resolve; });
+  const cliente = { from(tabla: string) {
+    const consulta = {
+      select: () => consulta, order: () => consulta,
+      range(inicio: number, fin: number) { rangos.push(`${tabla}:${inicio}-${fin}`); return consulta; },
+      async abortSignal() {
+        if (tabla === 'movimientos') {
+          await pendiente;
+          return { data: null, error: { message: 'Sin permiso' } };
+        }
+        return { data: rangos.filter(r => r.startsWith('recepciones')).length === 1
+          ? Array.from({ length: 250 }, (_, id) => ({ id })) : [{ id: 250 }], error: null };
+      },
+    };
+    return consulta;
+  } } as unknown as Parameters<typeof leerFilasInstitucionales>[0];
+  const signal = new AbortController().signal;
+  const movimientos = leerFilasInstitucionales(cliente, 'movimientos', signal, true);
+  const recepciones = await leerFilasInstitucionales(cliente, 'recepciones', signal);
+  assert.equal(recepciones.data?.length, 251);
+  assert.deepEqual(rangos, ['movimientos:0-249', 'recepciones:0-249', 'recepciones:250-499']);
+  terminarMovimientos();
+  assert.equal((await movimientos).error?.message, 'Sin permiso');
+  const cancelado = new AbortController();
+  cancelado.abort();
+  await leerFilasInstitucionales(cliente, 'matriculas', cancelado.signal);
+  assert.equal(rangos.length, 3);
+});

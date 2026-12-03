@@ -39,10 +39,11 @@ interface ViewInicioProps {
 }
 
 export default function ViewInicio({ setVistaActiva }: ViewInicioProps) {
-  const { estudiantes, utiles: productos, recepciones, alertas, movimientos, configuracionColegio } = useApp();
+  const { estudiantes, utiles: productos, recepciones, alertas, movimientos, configuracionColegio, lecturasInicialesPendientes } = useApp();
   const utiles = productos.map(u => ({ ...u, stockActual: u.stockDisponible ?? u.stockActual }));
 
   // 1. Calculate indicators
+  const cargando = (tabla: string) => lecturasInicialesPendientes.includes(tabla);
   const totalEstudiantes = estudiantes.length;
   const totalUtiles = utiles.length;
   const stockDisponible = utiles.reduce((sum, u) => sum + u.stockActual, 0);
@@ -130,7 +131,7 @@ export default function ViewInicio({ setVistaActiva }: ViewInicioProps) {
             </div>
           </div>
           <div className="mt-4">
-            <h3 className="text-2xl font-bold text-slate-800">{totalEstudiantes}</h3>
+            <h3 className="text-2xl font-bold text-slate-800">{cargando("estudiantes") ? "—" : totalEstudiantes}</h3>
             <p className="text-[10px] text-slate-400 font-medium mt-1">Estudiantes registrados</p>
           </div>
         </div>
@@ -144,7 +145,7 @@ export default function ViewInicio({ setVistaActiva }: ViewInicioProps) {
             </div>
           </div>
           <div className="mt-4">
-            <h3 className="text-2xl font-bold text-slate-800">{totalUtiles}</h3>
+            <h3 className="text-2xl font-bold text-slate-800">{cargando("utiles") ? "—" : totalUtiles}</h3>
             <p className="text-[10px] text-slate-400 font-medium mt-1">Materiales registrados</p>
           </div>
         </div>
@@ -158,7 +159,7 @@ export default function ViewInicio({ setVistaActiva }: ViewInicioProps) {
             </div>
           </div>
           <div className="mt-4">
-            <h3 className="text-2xl font-bold text-slate-800">{stockDisponible} u.</h3>
+            <h3 className="text-2xl font-bold text-slate-800">{cargando("utiles") ? "—" : stockDisponible} u.</h3>
             <div className="w-full bg-slate-100 h-1 rounded-full mt-2">
               <div className="bg-yellow-400 h-1 rounded-full transition-all duration-300" style={{ width: `${porcentajeStock}%` }}></div>
             </div>
@@ -174,7 +175,7 @@ export default function ViewInicio({ setVistaActiva }: ViewInicioProps) {
             </div>
           </div>
           <div className="mt-4">
-            <h3 className="text-2xl font-bold text-red-600">{totalStockBajo}</h3>
+            <h3 className="text-2xl font-bold text-red-600">{cargando("utiles") ? "—" : totalStockBajo}</h3>
             <p className="text-[10px] text-red-400 font-medium mt-1">Requieren pedido</p>
           </div>
         </div>
@@ -188,7 +189,7 @@ export default function ViewInicio({ setVistaActiva }: ViewInicioProps) {
             </div>
           </div>
           <div className="mt-4">
-            <h3 className="text-2xl font-bold text-slate-800">{recepcionesPendientes}</h3>
+            <h3 className="text-2xl font-bold text-slate-800">{cargando("recepciones") ? "—" : recepcionesPendientes}</h3>
             <p className="text-[10px] text-slate-400 font-medium mt-1">Recepciones pendientes</p>
           </div>
         </div>
@@ -202,7 +203,7 @@ export default function ViewInicio({ setVistaActiva }: ViewInicioProps) {
             </div>
           </div>
           <div className="mt-4">
-            <h3 className="text-2xl font-bold text-orange-500">{alertasActivas}</h3>
+            <h3 className="text-2xl font-bold text-orange-500">{cargando("alertas") ? "—" : alertasActivas}</h3>
             <p className="text-[10px] text-orange-300 font-medium mt-1">Acción necesaria</p>
           </div>
         </div>
@@ -247,7 +248,7 @@ export default function ViewInicio({ setVistaActiva }: ViewInicioProps) {
 
             {/* Center Summary Label */}
             <div className="absolute flex flex-col items-center">
-              <span className="text-2xl font-black text-slate-800">{totalUtiles}</span>
+              <span className="text-2xl font-black text-slate-800">{cargando("utiles") ? "—" : totalUtiles}</span>
               <span className="text-[10px] text-slate-400 uppercase font-bold tracking-wider">Productos</span>
             </div>
           </div>
@@ -402,7 +403,8 @@ export default function ViewInicio({ setVistaActiva }: ViewInicioProps) {
           </div>
 
           <div className="flex-1 space-y-4">
-            {movimientos.length === 0 && (
+            {cargando("movimientos") && <p role="status" className="p-4 text-sm text-slate-600">Consultando movimientos…</p>}
+            {!cargando("movimientos") && movimientos.length === 0 && (
               <div className="text-[11px] text-slate-400 font-bold text-center py-6">
                 Aún no hay movimientos de inventario registrados.
               </div>

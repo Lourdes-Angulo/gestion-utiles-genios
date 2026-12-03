@@ -15,6 +15,7 @@ import { INITIAL_USERS } from "../data/mockData";
 import type { AnioEscolar, Matricula, EvaluacionStock } from '../lib/aniosEscolares';
 import { operarAnio } from '../lib/aniosEscolares';
 import { ConsultaAnualProvider } from './ConsultaAnualContext';
+import { leerFilasInstitucionales, medirLectura } from '../lib/rendimientoLecturas';
 import { falloLecturaInstitucional, verificarActorLecturas } from '../lib/lecturasInstitucionales';
 interface AppContextType {
   rolSesion: RolSIGUE | null;
@@ -36,6 +37,8 @@ interface AppContextType {
   movimientosAnuales: Movimiento[];
   consultaRecepciones: { lista: boolean; error: string; recepcionesDisponibles?: boolean };
   erroresLecturas: string[];
+  lecturasInicialesPendientes: string[];
+  solicitarMovimientos: () => void;
 
   movimientos: Movimiento[];
 
@@ -94,6 +97,9 @@ const HABILITAR_RECONCILIACION_AUTOMATICA = false;
 export const AppProvider = ({ children, cliente, habilitado = false, idUsuario, rolUsuario }: { children: ReactNode; cliente?: SupabaseClient; habilitado?: boolean; idUsuario?: string | null; rolUsuario?: RolSIGUE | null }) => {
   const supabase = cliente ?? supabaseOriginal;
   const [revision, setRevision] = useState(0);
+  const [revisionAutorizada, setRevisionAutorizada] = useState(-1);
+  const [movimientosSolicitados, setMovimientosSolicitados] = useState(false);
+  const solicitarMovimientos = React.useCallback(() => setMovimientosSolicitados(true), []);
   const [aniosEscolares, setAniosEscolares] = useState<AnioEscolar[]>([]);
   const [errorPeriodos, setErrorPeriodos] = useState('');
   const [matriculas, setMatriculas] = useState<Matricula[]>([]);
@@ -124,43 +130,14 @@ export const AppProvider = ({ children, cliente, habilitado = false, idUsuario, 
 
   const [usuarios, setUsuarios] = useState<Usuario[]>([]);
 
+  const [lecturasInicialesPendientes, setLecturasInicialesPendientes] = useState<string[]>([
+    "años", "matriculas", "asignaciones", "utiles", "estudiantes", "usuarios", "listas", "recepciones", "movimientos", "alertas",
+  ]);
   const [datosListos, setDatosListos] = useState(false);
 
   // La identidad visible proviene exclusivamente del perfil institucional autenticado.
   // Nunca usar INITIAL_USERS como perfil real (ni como fuente de autorización).
   const [usuarioActivo, setUsuarioActivo] = useState<Usuario>(INITIAL_USERS[0]);
-
-  useEffect(() => {
-    let vigente = true;
-    if (!habilitado || !idUsuario || !rolUsuario) return;
-
-    const cargarPerfilActual = async () => {
-      const { data, error } = await supabase.from("usuarios")
-        .select("*")
-        .eq("id", idUsuario)
-        .maybeSingle();
-      if (!vigente) return;
-      if (error || !data) {
-        console.error("No se pudo cargar el perfil institucional autenticado:", error?.message ?? "Sin perfil");
-        return;
-      }
-      if (data.rol !== rolUsuario || data.estado !== "Activo") {
-        console.error("El perfil institucional no corresponde a la sesión activa.");
-        return;
-      }
-      setUsuarioActivo(data as Usuario);
-    };
-    void cargarPerfilActual();
-    return () => { vigente = false; };
-  }, [supabase, habilitado, idUsuario, rolUsuario]);
-
-  useEffect(() => {
-    if (!idUsuario) return;
-    const perfil = usuarios.find(u => u.id === idUsuario);
-    if (perfil && perfil.estado === "Activo" && perfil.rol === rolUsuario) {
-      setUsuarioActivo(perfil);
-    }
-  }, [usuarios, idUsuario, rolUsuario]);
 
   const [configuracionColegio, setConfiguracionColegio] = useState({
 
@@ -194,202 +171,142 @@ export const AppProvider = ({ children, cliente, habilitado = false, idUsuario, 
     setDatosListos(false);
     return;
     }
-    let vigente = true;
-    async function leerFilas(tabla: string, porFecha = false) {
-      const filas = [];
-      const tamano = 250;
-      for (let inicio = 0; vigente; inicio += tamano) {
-        const consulta = supabase.from(tabla).select("*");
-        if (porFecha) consulta.order("fecha", { ascending: false });
-        const { data, error } = await consulta.order("id").range(inicio, inicio + tamano - 1);
-        if (error) return { data: null, error };
-        filas.push(...data);
-        if (data.length < tamano) break;
-      }
-      return { data: filas, error: null };
+    const controlador = new AbortController();
+    const { signal } = controlador;
+    const esPersonal = rolUsuario === "Profesora" || rolUsuario === "Auxiliar";
+    const marcarLista = (tabla: string) => setLecturasInicialesPendientes(prev => prev.filter(item => item !== tabla));
+    function informar(etiqueta: string, error: { message: string } | null) {
+      const aviso = falloLecturaInstitucional(etiqueta, error);
+      if (aviso) setErroresLecturas(prev => [...new Set([...prev, aviso])]);
+      return aviso;
+    }
+    const leerFilas = (tabla: string, porFecha = false) => leerFilasInstitucionales(supabase, tabla, signal, porFecha);
+    async function cargar<T>(
+      tabla: string, etiqueta: string,
+      consulta: () => PromiseLike<{ data: T | null; error: { message: string } | null }>,
+      aplicar: (data: T | null) => void,
+    ) {
+      let resultado: { data: T | null; error: { message: string } | null };
+      try { resultado = await medirLectura(tabla, consulta); }
+      catch { resultado = { data: null, error: { message: "La consulta no se completó." } }; }
+      if (signal.aborted) return "";
+      aplicar(resultado.data);
+      marcarLista(tabla);
+      return informar(etiqueta, resultado.error);
     }
     const cargarDatos = async () => {
-      const { data: actor, error: errorActor } = await supabase.rpc("sigue_actor_anios");
-      if (!vigente) return;
+      const { data: actor, error: errorActor } = await medirLectura("actor institucional", () =>
+        supabase.rpc("sigue_actor_anios").abortSignal(signal));
+      if (signal.aborted) return;
       const errorIdentidad = verificarActorLecturas(idUsuario, actor, errorActor);
-      if (errorIdentidad) {
+      if (errorIdentidad) throw new Error(errorIdentidad);
+      const { data: periodos, error: errorPeriodos } = await medirLectura("años", () =>
+        supabase.from("anios_escolares").select("*").order("anio", { ascending: false }).abortSignal(signal));
+      if (signal.aborted) return;
+      setErrorPeriodos(errorPeriodos
+        ? ["42P01", "PGRST205"].includes(errorPeriodos.code)
+          ? "Consulta anual pendiente. Falta aplicar las migraciones de años escolares."
+          : `No se pudieron consultar los años escolares. ${errorPeriodos.message}`
+        : "");
+      if (errorPeriodos && !["42P01", "PGRST205"].includes(errorPeriodos.code)) throw new Error(errorPeriodos.message);
+
+      setErroresLecturas(!errorPeriodos && !periodos?.length ? ["Supabase no devolvió años escolares visibles para esta sesión."] : []);
+      const activo = (periodos as AnioEscolar[] | null)?.find(anio => anio.estado === "Activo");
+      setAniosEscolares((periodos ?? []) as AnioEscolar[]);
+      marcarLista("años");
+      setRevisionAutorizada(revision);
+      if (periodos?.length) setConfiguracionColegio(prev => ({ ...prev, anioEscolar: activo ? String(activo.anio) : "" }));
+
+      const matriculas = cargar("matriculas", "Matrículas",
+        () => errorPeriodos ? Promise.resolve({ data: null, error: errorPeriodos }) : leerFilas("matriculas"),
+        data => setMatriculas((data ?? []) as Matricula[]));
+      const listas = cargar("listas", "Listas", () => leerFilas("listas_utiles"), data => setListas((data ?? []) as ListaUtil[]));
+      const recepciones = cargar("recepciones", "Recepciones", () => leerFilas("recepciones"), data => setRecepciones((data ?? []) as Recepcion[]));
+      const estudiantes = cargar("estudiantes", "Estudiantes", () => leerFilas("estudiantes"), data => setEstudiantes((data ?? []) as Estudiante[]));
+      const perfiles = cargar("usuarios", "Perfil institucional", () => rolUsuario === "Administrador"
+        ? leerFilas("usuarios")
+        : supabase.from("usuarios").select("*").eq("id", idUsuario).abortSignal(signal), data => {
+          const registros = (data ?? []) as Usuario[];
+          const perfil = registros.find(u => u.id === idUsuario && u.estado === "Activo" && u.rol === rolUsuario);
+          setUsuarios(registros);
+          if (perfil) setUsuarioActivo(perfil);
+        });
+      const asignaciones = cargar("asignaciones", "Asignaciones anuales", () => esPersonal
+        ? supabase.from("asignaciones_personal_anuales").select("anio_id,nivel,grado").eq("usuario_id", idUsuario).abortSignal(signal)
+        : Promise.resolve({ data: [], error: null }), data => setAsignacionesMateriales((data ?? []) as AsignacionMateriales[]));
+      const utiles = cargar("utiles", "Catálogo y stock", async () => {
+        const [catalogo, stock] = await Promise.all([
+          medirLectura("útiles", () => leerFilas("utiles")),
+          activo ? medirLectura("evaluaciones de stock", () =>
+            supabase.from("evaluaciones_stock").select("*").eq("anio_id", activo.id).abortSignal(signal)) : { data: [], error: null },
+        ]);
+        if (catalogo.error || stock.error) return { data: null, error: catalogo.error ?? stock.error };
+        const evaluaciones = new Map(((stock.data ?? []) as EvaluacionStock[]).map(e => [e.util_id, e]));
+        return { error: null, data: (catalogo.data ?? []).map(u => {
+          const e = evaluaciones.get(u.id);
+          return { ...u, stockDisponible: e?.bueno ?? u.stockActual, stockComprometido: e?.comprometido ?? 0,
+            stockNoApto: e ? e.deteriorado + e.vencido + e.inutilizable : 0 };
+        }) };
+      }, data => setUtiles((data ?? []) as UtilEscolar[]));
+
+      const movimientos = esPersonal ? Promise.resolve("") : cargar("movimientos", "Movimientos", () => leerFilas("movimientos", true),
+        data => setMovimientos((data ?? []) as Movimiento[]));
+      const alertas = cargar("alertas", "Alertas", () => supabase.from("alertas").select("*").order("id", { ascending: false }).abortSignal(signal),
+        data => setAlertas((data ?? []) as Alerta[]));
+
+      const errores = await Promise.all([matriculas, listas, recepciones, asignaciones, perfiles, estudiantes]);
+      if (signal.aborted) return;
+      setConsultaRecepciones({ lista: true, error: errores.filter(Boolean).join(" · "), recepcionesDisponibles: !errores[2] });
+      const [errorStock, , errorAlertas] = await Promise.all([utiles, movimientos, alertas]);
+      if (!signal.aborted) setDatosListos(!errorStock && !errorAlertas);
+    };
+
+    // React ejecuta la limpieza del primer montaje de desarrollo antes de esta microtarea.
+    queueMicrotask(() => {
+      if (signal.aborted) return;
+      void cargarDatos().catch(error => {
+        if (signal.aborted) return;
+        const aviso = error instanceof Error ? error.message : "No se completó la consulta institucional.";
         setAniosEscolares([]);
-        setAsignacionesMateriales([]);
         setMatriculas([]);
-        setUtiles([]);
-        setListas([]);
+        setAsignacionesMateriales([]);
         setEstudiantes([]);
+        setUsuarios([]);
         setRecepciones([]);
+        setListas([]);
+        setUtiles([]);
         setMovimientos([]);
         setAlertas([]);
         setDatosListos(false);
-        setErrorPeriodos(errorIdentidad);
-        setConsultaRecepciones({ lista: true, error: errorIdentidad });
-        setErroresLecturas([errorIdentidad]);
-        return;
-      }
-      const { data: periodos, error: errorPeriodos } = await supabase.from('anios_escolares').select('*').order('anio', { ascending: false });
-      if (!vigente) return;
-      setErrorPeriodos(errorPeriodos
-        ? ['42P01', 'PGRST205'].includes(errorPeriodos.code)
-          ? 'Consulta anual pendiente. Falta aplicar las migraciones de años escolares.'
-          : `No se pudieron consultar los años escolares. ${errorPeriodos.message}`
-        : '');
-      if (errorPeriodos) setAniosEscolares([]);
-      if (errorPeriodos && !['42P01','PGRST205'].includes(errorPeriodos.code)) {
-        const aviso = falloLecturaInstitucional("Años escolares", errorPeriodos);
-        setConsultaRecepciones({ lista: true, error: aviso });
+        setErrorPeriodos(aviso);
         setErroresLecturas([aviso]);
-        console.error('No se pudieron validar los períodos escolares:', errorPeriodos.message);
-        return;
-      }
-      const activo = (periodos as AnioEscolar[] | null)?.find(a => a.estado === 'Activo');
-      const { data: inscripciones, error: errorMatriculas } = errorPeriodos
-        ? { data: null, error: errorPeriodos } : await leerFilas('matriculas');
-      const { data: evaluacionesStock } = activo ? await supabase.from('evaluaciones_stock').select('*').eq('anio_id', activo.id) : { data: null };
-      const { data: asignaciones, error: errorAsignaciones } = idUsuario && (rolUsuario === 'Profesora' || rolUsuario === 'Auxiliar')
-        ? await supabase.from('asignaciones_personal_anuales').select('anio_id,nivel,grado').eq('usuario_id', idUsuario)
-        : { data: [], error: null };
-      if (!vigente) return;
-      if (errorAsignaciones) console.error('No se pudieron consultar las asignaciones anuales:', errorAsignaciones.message);
-      setAsignacionesMateriales((asignaciones ?? []) as AsignacionMateriales[]);
-      setAniosEscolares((periodos ?? []) as AnioEscolar[]);
-      setMatriculas((inscripciones ?? []) as Matricula[]);
-      if (!errorPeriodos && periodos?.length) setConfiguracionColegio(prev => ({ ...prev, anioEscolar: activo ? String(activo.anio) : '' }));
-
-      // Útiles
-
-      const { data: utilesData, error: utilesError } = await leerFilas("utiles");
-      if (!vigente) return;
-
-      if (utilesError) {
-        setUtiles([]);
-
-        console.error("Error cargando útiles desde Supabase:", utilesError.message);
-
-      } else if (utilesData) {
-
-        setUtiles(utilesData.map(u => {
-          const evaluacion = (evaluacionesStock as EvaluacionStock[] | null)?.find(e => e.util_id === u.id);
-          return { ...u, stockDisponible: evaluacion?.bueno ?? u.stockActual, stockComprometido: evaluacion?.comprometido ?? 0, stockNoApto: evaluacion ? evaluacion.deteriorado + evaluacion.vencido + evaluacion.inutilizable : 0 };
-        }) as UtilEscolar[]);
-
-      }
-      // Estudiantes
-
-      const { data: estudiantesData, error: estudiantesError } = await leerFilas("estudiantes");
-      if (!vigente) return;
-
-      if (estudiantesError) {
-        setEstudiantes([]);
-
-        console.error("Error cargando estudiantes desde Supabase:", estudiantesError.message);
-
-      } else if (estudiantesData) {
-
-        setEstudiantes(estudiantesData as Estudiante[]);
-
-      }
-      // Usuarios (perfiles: nombre, rol, permisos)
-
-      const { data: usuariosData, error: usuariosError } = await supabase.from("usuarios").select("*").order("id");
-      if (!vigente) return;
-
-      if (usuariosError) {
-
-        console.error("Error cargando usuarios desde Supabase:", usuariosError.message);
-
-      } else if (usuariosData) {
-
-        setUsuarios(usuariosData as Usuario[]);
-
-      }
-      // Listas de útiles
-
-      const { data: listasData, error: listasError } = await leerFilas("listas_utiles");
-      if (!vigente) return;
-
-      if (listasError) {
-        setListas([]);
-
-        console.error("Error cargando listas desde Supabase:", listasError.message);
-
-      } else if (listasData) {
-
-        setListas(listasData as ListaUtil[]);
-
-      }
-      // Movimientos (ordenados por fecha, más reciente primero)
-
-      const { data: movimientosData, error: movimientosError } = await leerFilas("movimientos", true);
-      if (!vigente) return;
-
-      if (movimientosError) {
-
-        console.error("Error cargando movimientos desde Supabase:", movimientosError.message);
-
-      } else if (movimientosData) {
-
-        setMovimientos(movimientosData as Movimiento[]);
-
-      }
-      // Alertas
-
-      const { data: alertasData, error: alertasError } = await supabase.from("alertas").select("*").order("id", { ascending: false });
-      if (!vigente) return;
-
-      if (alertasError) {
-
-        console.error("Error cargando alertas desde Supabase:", alertasError.message);
-
-      } else if (alertasData) {
-
-        setAlertas(alertasData as Alerta[]);
-
-      }
-      // Recepciones
-
-      const { data: recepcionesData, error: recepcionesError } = await leerFilas("recepciones");
-      if (!vigente) return;
-
-      if (recepcionesError) {
-        setRecepciones([]);
-
-        console.error("Error cargando recepciones desde Supabase:", recepcionesError.message);
-
-      } else if (recepcionesData) {
-
-        setRecepciones(recepcionesData as Recepcion[]);
-
-      }
-      // Todos los datos cargados: habilita el recálculo automático de alertas
-
-      const erroresRecepcion = [
-        falloLecturaInstitucional("Matrículas", errorMatriculas),
-        falloLecturaInstitucional("Listas", listasError),
-        falloLecturaInstitucional("Recepciones", recepcionesError),
-      ].filter(Boolean);
-      setConsultaRecepciones({ lista: true, error: erroresRecepcion.join(" · "), recepcionesDisponibles: !recepcionesError });
-      setErroresLecturas([
-        ...erroresRecepcion,
-        falloLecturaInstitucional("Catálogo", utilesError),
-        falloLecturaInstitucional("Estudiantes", estudiantesError),
-        falloLecturaInstitucional("Asignaciones anuales", errorAsignaciones),
-        !errorPeriodos && !periodos?.length ? "Supabase no devolvió años escolares visibles para esta sesión." : "",
-      ].filter(Boolean));
-      setDatosListos(true);
-
-    };
-
-    void cargarDatos().catch(error => {
-      if (!vigente) return;
-      const aviso = "No se completó la consulta institucional. Vuelve a cargar los datos.";
-      setErroresLecturas([aviso]);
-      setConsultaRecepciones({ lista: true, error: aviso });
-      console.error(aviso, error);
+        setConsultaRecepciones({ lista: true, error: aviso });
+        setLecturasInicialesPendientes([]);
+      });
     });
-    return () => { vigente = false; };
+    return () => controlador.abort();
   }, [supabase, habilitado, idUsuario, rolUsuario, revision]);
+  useEffect(() => {
+    if (!habilitado || !movimientosSolicitados || revisionAutorizada !== revision ||
+      (rolUsuario !== "Profesora" && rolUsuario !== "Auxiliar")) return;
+    const controlador = new AbortController();
+    queueMicrotask(() => {
+      if (controlador.signal.aborted) return;
+      void medirLectura("movimientos por solicitud", async () => {
+        const { data, error } = await leerFilasInstitucionales(supabase, "movimientos", controlador.signal, true);
+        if (error) throw new Error(falloLecturaInstitucional("Movimientos", error));
+        if (!controlador.signal.aborted) setMovimientos((data ?? []) as Movimiento[]);
+      }).catch(error => {
+        if (controlador.signal.aborted) return;
+        setMovimientos([]);
+        setErroresLecturas(prev => [...new Set([...prev, error instanceof Error ? error.message : "No se pudieron consultar los movimientos."])]);
+      }).finally(() => {
+        if (!controlador.signal.aborted) setLecturasInicialesPendientes(prev => prev.filter(tabla => tabla !== "movimientos"));
+      });
+    });
+    return () => controlador.abort();
+  }, [habilitado, movimientosSolicitados, revision, revisionAutorizada, rolUsuario, supabase]);
+
   // Recalcula las alertas automáticamente según el stock real
 
   const reconciliarAlertas = async () => {
@@ -969,6 +886,8 @@ export const AppProvider = ({ children, cliente, habilitado = false, idUsuario, 
         movimientosAnuales,
         consultaRecepciones,
         erroresLecturas,
+        lecturasInicialesPendientes,
+        solicitarMovimientos,
 
         movimientos,
 
