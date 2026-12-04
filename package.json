@@ -12,6 +12,7 @@
     "test": "node --test tests/aniosEscolares.test.ts"
   },
   "dependencies": {
+    "@clerk/localizations": "4.22.0",
     "@clerk/react": "^6.17.8",
     "@google/genai": "^2.4.0",
     "@supabase/supabase-js": "^2.112.4",
