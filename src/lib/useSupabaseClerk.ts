@@ -1,12 +1,13 @@
 
 import { useMemo } from "react";
 import { useAuth } from "@clerk/react";
+import { entradaEvaluadores, supabase } from "./supabaseClient";
 import { createClient } from "@supabase/supabase-js";
 
 const supabaseUrl = import.meta.env.VITE_SUPABASE_URL as string;
 const supabaseKey = import.meta.env.VITE_SUPABASE_ANON_KEY as string;
 
-if (!supabaseUrl || !supabaseKey) {
+if (!entradaEvaluadores && (!supabaseUrl || !supabaseKey)) {
   throw new Error("Faltan las variables de entorno de Supabase.");
 }
 
@@ -15,7 +16,7 @@ export function useSupabaseClerk() {
 
   const cliente = useMemo(
     () =>
-      createClient(supabaseUrl, supabaseKey, {
+      entradaEvaluadores ? supabase : createClient(supabaseUrl, supabaseKey, {
         accessToken: async () => {
           return await getToken();
         },

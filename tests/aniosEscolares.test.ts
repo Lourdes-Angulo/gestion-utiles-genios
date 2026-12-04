@@ -1821,6 +1821,59 @@ test('EntradaGrafico anima la superficie visible una vez durante 620 ms', async 
   limpiar?.();
 });
 
+test('El backend de evaluación verifica firma, emisor, expiración, vínculo y revocación', async () => {
+  const { verificarToken, crearHandler } = await import('../supabase/functions/sesion-evaluadores/seguridad.ts');
+  const algoritmo = { name:'RSASSA-PKCS1-v1_5', hash:'SHA-256', modulusLength:2048, publicExponent:new Uint8Array([1,0,1]) };
+  const claves = await crypto.subtle.generateKey(algoritmo,true,['sign','verify']);
+  const publica = { ...await crypto.subtle.exportKey('jwk',claves.publicKey), kid:'prueba' };
+  const emisor = 'https://evaluacion.example.test';
+  const origen = 'https://panel.example.test';
+  const ahora = Math.floor(Date.now()/1000);
+  const emitir = async (cambios: object = {}) => {
+    const codificar = (datos: object) => Buffer.from(JSON.stringify(datos)).toString('base64url');
+    const cuerpo = codificar({alg:'RS256',kid:'prueba'}) + '.' + codificar({
+      iss:emisor,azp:origen,sub:'user_demo',sid:'sess_demo',sigue_db_role:'sigue_demo',
+      iat:ahora-10,nbf:ahora-10,exp:ahora+60,...cambios,
+    });
+    const firma = await crypto.subtle.sign(algoritmo,claves.privateKey,new TextEncoder().encode(cuerpo));
+    return cuerpo + '.' + Buffer.from(firma).toString('base64url');
+  };
+  const verificar = (token: string) => verificarToken(token,emisor,origen,async()=>[publica],ahora);
+  const token = await emitir();
+  assert.equal((await verificar(token)).sujeto,'user_demo');
+  for (const cambio of [{iss:'https://institucional.example.test'},{azp:'https://otro.example.test'},
+    {exp:ahora-1},{sigue_db_role:'authenticated'},{sts:'pending'},{act:{sub:'user_otro'}}]) {
+    await assert.rejects(verificar(await emitir(cambio)));
+  }
+  await assert.rejects(verificar(token.split('.').slice(0,2).join('.') + '.AAAA'));
+  const eventos: string[] = [];
+  let estado = 'active';
+  let revocaciones = 0;
+  const handler = crearHandler({ origen, verificar,
+    async registrar(id, accion) {
+      if (id.sujeto !== 'user_demo') return null;
+      eventos.push(accion);
+      return { codigo:'ING-0001', nombre:'Jaime' };
+    },
+    async estado(id, revocar) {
+      if (revocar) { estado='revoked'; revocaciones++; }
+      return { id, user_id:'user_demo', status:estado };
+    },
+  });
+  const enviar = (t: string, accion: string) => handler(new Request(origen,{method:'POST',
+    headers:{Origin:origen,Authorization:'Bearer '+t,'X-Sigue-Accion':accion}}));
+  assert.equal((await enviar('inautentico','inicio')).status,401);
+  assert.equal((await enviar(await emitir({sub:'user_noVinculado'}),'inicio')).status,403);
+  assert.deepEqual(await (await enviar(token,'inicio')).json(),{codigo:'ING-0001',nombre:'Jaime'});
+  assert.equal(revocaciones,0);
+  assert.equal((await enviar(token,'cierre')).status,200);
+  assert.equal(revocaciones,1);
+  assert.equal((await enviar(token,'inicio')).status,403);
+  assert.equal((await enviar(token,'cierre')).status,200);
+  assert.equal(revocaciones,1);
+  assert.equal(eventos.filter(e=>e==='inicio').length,1);
+});
+
 test('Accesos de evaluadores: cinco sujetos, sin datos reales, auditoría privada y reversión que conserva eventos', async t => {
   const { fechaAccesoLima, leerPerfilDemo } = await import('../src/lib/accesosSistema.ts');
   assert.equal(fechaAccesoLima('2026-12-04T02:04:05Z'), '03/12/2026 21:04:05');
@@ -1898,9 +1951,9 @@ test('Accesos de evaluadores: cinco sujetos, sin datos reales, auditoría privad
   await db.exec('reset role');
   await assert.rejects(db.query("update public.sigue_evaluadores_demo set emisor='https://clerk.example.test', sujeto='user_auxiliar' where codigo='ING-0001'"),/perfil institucional/);
   const nombres = ['Jaime','Roxana','Violeta','Charlie','Rosa'];
-  async function sesion(sub: string, rol: 'authenticated' | 'sigue_demo', sid: string) {
+  async function sesion(sub: string, rol: 'authenticated' | 'sigue_demo', sid: string, emisor = 'https://clerk.example.test', marca?: string) {
     await db.exec('reset role');
-    await db.query("select set_config('request.jwt.claims',$1,false)", [JSON.stringify({ sub, role:rol, sid, iss:'https://clerk.example.test' })]);
+    await db.query("select set_config('request.jwt.claims',$1,false)", [JSON.stringify({ sub, role:rol, sid, iss:emisor, sigue_db_role:marca })]);
     await db.exec('set role ' + rol);
   }
   for (const [indice,nombre] of nombres.entries()) {
@@ -1919,6 +1972,18 @@ test('Accesos de evaluadores: cinco sujetos, sin datos reales, auditoría privad
   await sesion('user_demo_1','authenticated','equivocada');
   assert.equal((await escalar(db,'select public.sigue_identificar_evaluador()') as { aislado:boolean }).aislado,false);
   await assert.rejects(db.query("select public.sigue_registrar_evento_acceso('Inicio verificado')"),/sin aislamiento/);
+  await sesion('user_demo_1','authenticated','marca-firmada','https://clerk.example.test','sigue_demo');
+  assert.equal((await escalar(db,'select public.sigue_identificar_evaluador()') as { aislado:boolean }).aislado,false);
+  await assert.rejects(db.query("select public.sigue_registrar_evento_acceso('Inicio verificado')"),/sin aislamiento/);
+  await sesion('no-vinculado','authenticated','marca-sin-vinculo','https://clerk.example.test','sigue_demo');
+  assert.equal(await escalar(db,'select public.sigue_identificar_evaluador()'),null);
+  await assert.rejects(db.query("select public.sigue_registrar_evento_acceso('Inicio verificado')"),/no habilitada/);
+  await sesion('user_demo_1','sigue_demo','emisor-incorrecto','https://otro-clerk.example.test','sigue_demo');
+  assert.equal(await escalar(db,'select public.sigue_identificar_evaluador()'),null);
+  await assert.rejects(db.query("select public.sigue_registrar_evento_acceso('Inicio verificado')"),/institucional requerida/);
+  const aplicacion = await readFile(new URL('../src/App.tsx',import.meta.url),'utf8');
+  assert.doesNotMatch(aplicacion,/VITE_DEMO_CLERK_USER_ID/);
+  assert.doesNotMatch(aplicacion,/sigue_identificar_evaluador|DemoJaime/);
   await sesion('user_auxiliar','authenticated','sesion-aux');
   await db.query("select public.sigue_registrar_evento_acceso('Inicio verificado')");
   await db.query("select public.sigue_registrar_evento_acceso('Solicitud por inactividad')");
@@ -1933,6 +1998,84 @@ test('Accesos de evaluadores: cinco sujetos, sin datos reales, auditoría privad
   }
   await db.exec('reset role');
   await db.exec(await readFile(url('verificar_accesos_evaluacion.sql'),'utf8'));
+  const externo = 'public.sigue_evento_evaluador_externo(text,text,text,text)';
+  const externa = await readFile(url('migrations/20261204_05_sesion_evaluadores_externa.sql'),'utf8');
+  await db.exec(`
+    CREATE ROLE ejecutor_evaluacion CREATEROLE NOSUPERUSER NOINHERIT;
+    GRANT CREATE ON SCHEMA public TO ejecutor_evaluacion;
+    GRANT USAGE ON SCHEMA public TO ejecutor_evaluacion WITH GRANT OPTION;
+    GRANT SELECT (clerk_user_id) ON public.usuarios TO ejecutor_evaluacion;
+    ALTER TABLE public.sigue_evaluadores_demo OWNER TO ejecutor_evaluacion;
+    ALTER TABLE public.sigue_historial_accesos OWNER TO ejecutor_evaluacion;
+  `);
+  const politicasPrevias = (await db.query('select * from pg_policies order by schemaname,tablename,policyname')).rows;
+  for (const [otorgar, retirar] of [
+    ['GRANT SELECT ON public.estudiantes TO PUBLIC', 'REVOKE SELECT ON public.estudiantes FROM PUBLIC'],
+    ["CREATE FUNCTION public.rpc_exposicion_prueba() RETURNS int LANGUAGE sql SECURITY DEFINER AS 'select 1'",
+      'DROP FUNCTION public.rpc_exposicion_prueba()'],
+    ["CREATE FUNCTION public.rls_auto_enable() RETURNS int LANGUAGE sql SECURITY DEFINER AS 'select 1'",
+      'DROP FUNCTION public.rls_auto_enable()'],
+  ]) {
+    await db.exec(otorgar);
+    await db.exec('set role ejecutor_evaluacion');
+    await assert.rejects(db.exec(externa),/Permisos efectivos inesperados/);
+    await db.exec('rollback');
+    await db.exec('reset role');
+    assert.equal(await escalar(db,"select to_regrole('sigue_evaluacion_backend')"),null);
+    await db.exec(retirar);
+  }
+  await db.exec('set role ejecutor_evaluacion');
+  assert.equal(await escalar(db,'select rolcreaterole and not rolsuper from pg_roles where rolname=current_user'),true);
+  await db.exec(externa);
+  await db.exec('reset role');
+  assert.deepEqual((await db.query('select * from pg_policies order by schemaname,tablename,policyname')).rows,politicasPrevias);
+  const verificacion05 = (await db.exec(await readFile(url('verificar_20261204_05_sesion_evaluadores_externa.sql'),'utf8'))).flatMap(r=>r.rows);
+  assert.ok(verificacion05.some(r=>r.rolcanlogin === false && r.rol_restringido && r.sin_roles_heredados));
+  assert.ok(verificacion05.some(r=>r.backend_autorizado && r.clientes_denegados));
+  assert.equal(verificacion05.filter(r=>r.rls_activa).length,2);
+  assert.ok(verificacion05.some(r=>r.restriccion_validada));
+  assert.equal(await escalar(db,`select has_function_privilege('authenticated','${externo}','execute')`),false);
+  for (const [indice] of nombres.entries()) {
+    await db.query(`update public.sigue_evaluadores_demo set emisor_externo='https://evaluacion.example.test',
+      sujeto_externo=$1 where codigo=$2`, ['user_nuevo'+indice,'ING-000'+(indice+1)]);
+  }
+  await db.exec('set role sigue_evaluacion_backend');
+  for (const tabla of ['public.estudiantes','public.usuarios','public.matriculas','public.movimientos','storage.objects']) {
+    await assert.rejects(db.query('select id from '+tabla),/permission denied/);
+  }
+  await assert.rejects(db.query("update public.estudiantes set nombres='Alterado' where false"),/permission denied/);
+  const llamada = (emisor: string, sujeto: string, accion: string) =>
+    db.query<{ perfil: { codigo: string; nombre: string } | null }>('select public.sigue_evento_evaluador_externo($1,$2,$3,$4) as perfil',[emisor,sujeto,'sess_externa',accion]);
+  assert.equal((await llamada('https://otro.example.test','user_nuevo0','inicio')).rows[0].perfil,null);
+  assert.equal((await llamada('https://evaluacion.example.test','user_noVinculado','inicio')).rows[0].perfil,null);
+  assert.deepEqual((await llamada('https://evaluacion.example.test','user_nuevo0','inicio')).rows[0].perfil,{codigo:'ING-0001',nombre:'Jaime'});
+  for (const [indice,nombre] of nombres.entries()) {
+    assert.deepEqual((await llamada('https://evaluacion.example.test','user_nuevo'+indice,'identificar')).rows[0].perfil,
+      { codigo:'ING-000'+(indice+1), nombre });
+  }
+  await llamada('https://evaluacion.example.test','user_nuevo0','cierre');
+  await llamada('https://evaluacion.example.test','user_nuevo0','cierre');
+  await db.exec('reset role');
+  assert.equal(await escalar(db,"select count(*)::int from public.sigue_historial_accesos where evento='Cierre verificado'"),1);
+  for (const [sujeto, total] of [[adminSub,1],[directoraSub,1],['user_auxiliar',0]] as const) {
+    await identidad(db,sujeto);
+    assert.equal(await escalar(db,"select count(id)::int from public.sigue_historial_accesos where evento='Cierre verificado'"),total);
+  }
+  await db.exec('reset role');
+  await db.exec('set role ejecutor_evaluacion');
+  await db.exec(await readFile(url('reversion_20261204_05_sesion_evaluadores_externa.sql'),'utf8'));
+  await db.exec('reset role');
+  assert.equal(await escalar(db,"select count(*)::int from public.sigue_historial_accesos where evento='Cierre verificado'"),1);
+  await db.exec(`
+    CREATE FUNCTION public.rls_auto_enable() RETURNS event_trigger
+    LANGUAGE plpgsql SECURITY DEFINER AS $$ BEGIN RETURN; END $$;
+  `);
+  await db.exec('set role ejecutor_evaluacion');
+  await db.exec(externa);
+  await db.exec(await readFile(url('reversion_20261204_05_sesion_evaluadores_externa.sql'),'utf8'));
+  await db.exec('reset role');
+  assert.equal(await escalar(db,"select to_regprocedure('public.rls_auto_enable()')::text"),'rls_auto_enable()');
+  await db.exec('drop function public.rls_auto_enable()');
   const marcas = await db.query('select id, ocurrido_en from public.sigue_historial_accesos order by id');
   await db.exec(await readFile(url('reversion_accesos_evaluacion.sql'),'utf8'));
   assert.deepEqual((await db.query('select id, ocurrido_en from sigue_accesos_archivo.sigue_historial_accesos order by id')).rows, marcas.rows);
@@ -1943,7 +2086,7 @@ test('Accesos de evaluadores: cinco sujetos, sin datos reales, auditoría privad
                                   'public.sigue_proteger_indicador_bloqueo()'::regprocedure)
     order by p.oid
   `)).rows, proteccionesAntes.rows);
-  assert.equal(await escalar(db,'select count(*)::int from sigue_accesos_archivo.sigue_historial_accesos'),7);
+  assert.equal(await escalar(db,'select count(*)::int from sigue_accesos_archivo.sigue_historial_accesos'),9);
 });
 
 test('Los cinco nombres de evaluación renderizan el mismo proveedor ficticio y las mismas opciones de consulta', async () => {

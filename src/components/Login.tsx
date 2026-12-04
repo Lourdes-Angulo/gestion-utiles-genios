@@ -48,14 +48,18 @@ export default function Login({
     setErrorMsg("");
     setInfoMsg("");
 
+    const codigoNormalizado = codigo.trim().toUpperCase();
+    if (/^ING-000[1-5]$/.test(codigoNormalizado)) {
+      window.location.assign(import.meta.env.VITE_SIGUE_EVALUADORES_URL || "/evaluadores.html");
+      return;
+    }
     if (!contrasenia) {
       setErrorMsg("Ingresa tu contraseña.");
       return;
     }
 
-    const codigoNormalizado = codigo.trim().toUpperCase();
     if (
-      !/^(ADM|SEC|DOC|AUX|ING)-\d{4,}$/.test(
+      !/^(ADM|SEC|DOC|AUX)-\d{4,}$/.test(
         codigoNormalizado
       )
     ) {
@@ -72,7 +76,7 @@ export default function Login({
       // PROFESORA Y AUXILIAR: AUTENTICACIÓN CON CLERK
       // ===================================================
       if (
-        /^(DOC|AUX|ING)-\d{4,}$/.test(codigoNormalizado)
+        /^(DOC|AUX)-\d{4,}$/.test(codigoNormalizado)
       ) {
         const { error: errorClerk } =
           await medirLectura("inicio Clerk", () => signIn.password({
