@@ -1,0 +1,30 @@
+/* Keep the surface flat even when Clerk injects its component CSS later. */
+.acceso-evaluadores :is(
+  .acceso-evaluadores__panel,
+  .cl-rootBox,
+  .cl-cardBox,
+  .cl-card,
+  .cl-main,
+  .cl-footer
+) {
+  box-sizing: border-box;
+  width: 100% !important;
+  min-width: 0 !important;
+  max-width: none !important;
+  margin: 0 !important;
+  padding: 0 !important;
+  background: transparent !important;
+  border: 0 !important;
+  border-radius: 0 !important;
+  box-shadow: none !important;
+}
+
+.acceso-evaluadores .cl-card {
+  gap: 1rem;
+}
+
+.acceso-evaluadores :is(.acceso-evaluadores__pie, .cl-footer) {
+  margin-top: 0.875rem !important;
+  padding-top: 0.5rem !important;
+  border-top: 1px solid #e2e8f0 !important;
+}

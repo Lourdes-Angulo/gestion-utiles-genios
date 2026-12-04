@@ -6,6 +6,7 @@ import DemoJaime from './components/DemoJaime';
 import { leerPerfilDemo, type PerfilDemo } from './lib/accesosSistema';
 import logoColegio from './logo-colegio.png';
 import './index.css';
+import './evaluadores.css';
 
 const clave = import.meta.env.VITE_SIGUE_CLERK_EVALUADORES_KEY;
 const api = import.meta.env.VITE_SIGUE_EVALUADORES_API;
@@ -20,39 +21,54 @@ const idiomaEvaluadores = {
     start: {
       ...esES.signIn?.start,
       title: 'Acceso de evaluadores',
-      subtitle: 'Ingresa con tu código y contraseña.',
+      subtitle: 'Ingresa con tu código institucional y contraseña.',
     },
   },
 };
 
 function AccesoEvaluadores() {
   return (
-    <section className="w-full max-w-md overflow-hidden rounded-3xl border border-slate-200 bg-white shadow-xl">
-      <div className="h-2 bg-emerald-600" aria-hidden="true" />
-      <div className="px-5 pb-6 pt-7 sm:px-8 sm:pt-8">
-        <img src={logoColegio} alt="Logotipo institucional" className="mx-auto mb-4 h-36 w-32 object-contain" />
-        <p className="text-center text-xl font-black uppercase tracking-tight text-slate-800">
-          I.E.P. Genios del Millennium
-        </p>
+    <section className="acceso-evaluadores w-full max-w-[27.5rem] rounded-2xl border border-t-[3px] border-slate-200 border-t-emerald-600 bg-white shadow-[0_16px_48px_-24px_#0f172a55]">
+      <div className="px-5 pb-4 pt-5 sm:px-8 sm:pt-6">
+        <header className="mb-2 flex flex-col items-center gap-2 text-center">
+          <img src={logoColegio} alt="Escudo del colegio" className="size-[4.5rem] object-contain sm:size-20" />
+          <p className="text-xs font-bold tracking-wide text-emerald-800 sm:text-sm">
+            I.E.P. GENIOS DEL MILLENNIUM
+          </p>
+        </header>
         <SignIn
           routing="hash"
           forceRedirectUrl="/evaluadores.html"
           withSignUp={false}
           appearance={{
+            options: { elevation: 'flush', autoFocus: false },
             variables: {
-              colorPrimary: '#059669',
+              colorPrimary: '#047857',
               fontFamily: 'inherit',
               borderRadius: '0.75rem',
             },
             elements: {
-              rootBox: 'w-full',
-              cardBox: 'w-full shadow-none',
-              card: 'w-full bg-transparent px-0 pt-5 shadow-none',
-              headerTitle: 'text-lg font-black text-slate-800',
-              headerSubtitle: 'text-sm text-slate-600',
-              formFieldLabel: 'text-sm font-bold text-slate-700',
-              formFieldInput: 'min-h-12 border-slate-200 bg-slate-50',
-              formButtonPrimary: 'min-h-12 bg-emerald-600 font-bold hover:bg-emerald-700',
+              rootBox: 'acceso-evaluadores__panel',
+              cardBox: 'acceso-evaluadores__panel',
+              card: 'acceso-evaluadores__panel',
+              main: 'acceso-evaluadores__panel',
+              footer: 'acceso-evaluadores__panel acceso-evaluadores__pie',
+              logoBox: 'hidden!',
+              header: { gap: '0.25rem', textAlign: 'center', alignItems: 'center' },
+              headerTitle: 'text-xl font-extrabold tracking-tight text-slate-900',
+              headerSubtitle: 'text-sm leading-snug text-slate-600',
+              form: { gap: '0.75rem' },
+              formFieldLabel: 'text-sm font-semibold text-slate-700',
+              formFieldInput: {
+                minHeight: '2.75rem', fontSize: '1rem', border: '1px solid #cbd5e1',
+                backgroundColor: '#f8fafc', color: '#0f172a',
+                '&:focus': { borderColor: '#059669', boxShadow: '0 0 0 3px #d1fae5' },
+              },
+              formButtonPrimary: {
+                width: '100%', minHeight: '2.75rem', fontWeight: 700,
+                background: '#047857', color: '#fff', boxShadow: 'none',
+                '&:hover': { background: '#065f46' },
+              },
               socialButtons: 'hidden!',
               dividerRow: 'hidden!',
               footerAction: 'hidden!',
@@ -117,7 +133,7 @@ function Evaluadores() {
       <DemoJaime onLogout={() => void cerrar()} perfil={verificada.perfil} />
     </>;
   }
-  return <main className="grid min-h-dvh place-items-center bg-[#f0f4f8] p-4 font-sans antialiased">
+  return <main className="grid min-h-dvh place-items-center bg-[#f5f7f8] bg-[radial-gradient(ellipse_at_top,#e4f3eb,transparent_55%)] px-4 py-6 font-sans antialiased">
     {!isLoaded ? <p role="status">Cargando acceso de evaluación…</p> : !isSignedIn
       ? <AccesoEvaluadores />
       : error ? <div className="space-y-4"><p role="alert">{error}</p>
