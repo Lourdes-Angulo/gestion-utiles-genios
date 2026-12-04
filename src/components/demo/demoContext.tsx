@@ -1,3 +1,8 @@
+import { AppContext, type AppContextType } from '../../context/AppContext';
+import { ConsultaAnualProvider } from '../../context/ConsultaAnualContext';
+import type { PerfilDemo } from '../../lib/accesosSistema';
+import type { AnioEscolar } from '../../lib/aniosEscolares';
+import type { SupabaseClient } from '@supabase/supabase-js';
 import { createContext, useContext, type ReactNode } from 'react';
 import type { Estudiante, UtilEscolar, ListaUtil, Recepcion, Movimiento, Alerta, Prediccion, Usuario } from '../../types';
 
@@ -23,8 +28,8 @@ const recepciones: Recepcion[] = [
 const movimientos:Movimiento[]=[{id:'demo-m1',tipo:'Entrada',utilId:'demo-u1',utilNombre:utiles[0].nombre,cantidad:10,fecha:'2026-10-11',responsable:'Ejemplo',motivo:'Simulación',stockAnterior:15,stockResultante:25}];
 const usuarioActivo={id:'demo-jaime',nombre:'Jaime',correo:'',rol:'Administrador',permisos:[],estado:'Activo',avatar:'J'} as Usuario;
 const usuarios:Usuario[]=[usuarioActivo];
-const negar=async ():Promise<never>=>{ throw new Error('No tienes permiso para realizar esta acción. Cuenta ING-0001 de solo lectura.'); };
-const aviso=()=>{window.alert('No tienes permiso para realizar esta acción. Cuenta ING-0001 de solo lectura.');};
+const negar=async ():Promise<never>=>{ throw new Error('No tienes permiso para realizar esta acción. Cuenta de evaluación de solo lectura.'); };
+const aviso=()=>{window.alert('No tienes permiso para realizar esta acción. Cuenta de evaluación de solo lectura.');};
 const demo={estudiantes,utiles,listas,recepciones,movimientos,predicciones:[] as Prediccion[],alertas:[{id:'demo-a1',utilId:'demo-u2',utilNombre:'Lápiz grafito (Ejemplo)',tipo:'stock_bajo',prioridad:'Alta',fecha:'2026-10-18',descripcion:'Stock por debajo del mínimo establecido.',accionRecomendada:'Evaluar reposición.',resuelta:false},{id:'demo-a2',utilId:'demo-u3',utilNombre:'Tijera escolar (Ejemplo)',tipo:'sin_movimiento',prioridad:'Baja',fecha:'2026-10-17',descripcion:'Sin movimientos recientes.',accionRecomendada:'Verificar inventario.',resuelta:true}] as Alerta[],usuarios,usuarioActivo,
  cambiarUsuarioActivo:aviso,registrarEstudiante:negar,editarEstudiante:negar,desactivarEstudiante:aviso,registrarUtil:negar,editarUtil:negar,desactivarUtil:aviso,guardarListaUtil:negar,eliminarListaUtil:aviso,registrarEntregaRecepcion:negar,registrarNuevaRecepcion:negar,registrarNuevoMovimiento:aviso,resolverAlerta:aviso,crearAlerta:aviso,
  configuracionColegio:{nombre:'I.E.P. Genios del Millennium (DEMO)',anioEscolar:'2026',direccion:'Dirección ficticia',telefono:'000000000',director:'Usuario de demostración'},actualizarConfiguracion:aviso};
@@ -35,3 +40,38 @@ type AppDemo = Omit<ReturnType<typeof import('../../context/AppContext')['useApp
 };
 export function useApp(): AppDemo { return useContext(Context) as unknown as AppDemo; }
 export function useRolInstitucional(){return {rol:'Administrador' as string,nivelAsignado:null,aulaAsignada:null};}
+
+
+const periodo: AnioEscolar = {
+  id: 'demo-2026', anio: 2026, estado: 'Activo',
+  fecha_inicio: '2026-01-01', fecha_fin: '2026-12-31', creado_en: '2026-01-01',
+  creado_por: 'demo-jaime', cerrado_en: null, cerrado_por: null, observaciones: '',
+};
+const rechazar = () => { throw new Error('La demostración es de solo lectura.'); };
+const clienteBloqueado = new Proxy({} as SupabaseClient, { get: rechazar });
+const sinOperacion = () => {};
+
+export function VistasDemoProvider({ perfil, children }: { perfil: PerfilDemo; children: ReactNode }) {
+  const usuario = { ...usuarioActivo, nombre: perfil.nombre, avatar: perfil.nombre[0], codigo_institucional: perfil.codigo };
+  const matriculas = estudiantes.map(estudiante => ({
+    id: estudiante.id, estudiante_id: estudiante.id, anio_id: periodo.id,
+    nivel: estudiante.nivel, grado: estudiante.grado,
+  }));
+  const valor: AppContextType = {
+    ...demo, soloLecturaDemo: true, cliente: clienteBloqueado, rolSesion: 'Administrador', idSesion: usuario.id,
+    usuarioActivo: usuario, aniosEscolares: [periodo], matriculas, asignacionesMateriales: [],
+    consultaRecepciones: { lista: true, error: '' }, erroresLecturas: [], lecturasInicialesPendientes: [],
+    recargarDatos: sinOperacion, solicitarMovimientos: sinOperacion, movimientosAnuales: movimientos,
+    recepcionesAnuales: recepciones.map(recepcion => ({
+      ...recepcion, anio_id: periodo.id, matricula_id: recepcion.estudianteId,
+    })),
+    cambiarUsuarioActivo: rechazar, desactivarEstudiante: rechazar, eliminarUtil: negar,
+    eliminarListaUtil: rechazar, registrarNuevoMovimiento: negar, resolverAlerta: rechazar,
+    crearAlerta: rechazar, actualizarConfiguracion: rechazar,
+  };
+  return <AppContext.Provider value={valor}>
+    <ConsultaAnualProvider anios={[periodo]} rol="Administrador" errorPeriodos="">
+      {children}
+    </ConsultaAnualProvider>
+  </AppContext.Provider>;
+}

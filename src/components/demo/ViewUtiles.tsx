@@ -1,5 +1,4 @@
 import React, { useState } from "react";
-import { supabase } from "../../lib/supabaseClient";
 
 import { useApp } from "./demoContext";
 import { useRolInstitucional } from "./demoContext";
@@ -126,14 +125,7 @@ export default function ViewUtiles() {
 
   const subirImagen = async (): Promise<string | null> => {
     if (!archivoImagen) return formImagen;
-    const extension = archivoImagen.type === 'image/png' ? 'png' : archivoImagen.type === 'image/webp' ? 'webp' : 'jpg';
-    const ruta = `${crypto.randomUUID()}.${extension}`;
-    const { error } = await supabase.storage.from('utiles-imagenes').upload(ruta, archivoImagen, {
-      contentType: archivoImagen.type,
-      upsert: false,
-    });
-    if (error) throw new Error('No se pudo subir la imagen: ' + error.message + '. Revisa las políticas RLS del bucket utiles-imagenes y que tu sesión tenga un usuario institucional activo.');
-    return supabase.storage.from('utiles-imagenes').getPublicUrl(ruta).data.publicUrl;
+    throw new Error('La demostración conserva sus imágenes en modo de solo lectura.');
   };
 
 

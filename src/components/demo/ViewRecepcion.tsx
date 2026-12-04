@@ -55,6 +55,8 @@ export default function ViewRecepcion() {
 
   const [filtroBusqueda, setFiltroBusqueda] = useState("");
 
+  const [filtroNivel, setFiltroNivel] = useState("");
+  const [filtroGrado, setFiltroGrado] = useState("");
   const [filtroEstado, setFiltroEstado] = useState("");
 
 
@@ -350,7 +352,7 @@ export default function ViewRecepcion() {
 
 
 
-    return cumpleBusqueda && cumpleEstado;
+    return cumpleBusqueda && cumpleEstado && (!filtroNivel || rc.nivel === filtroNivel) && (!filtroGrado || rc.grado === filtroGrado);
 
   });
 
@@ -389,6 +391,18 @@ export default function ViewRecepcion() {
 
 
         <div className="flex flex-wrap items-center gap-3">
+          <label className="text-xs font-semibold">Nivel
+            <select className="ml-2 rounded border p-1" value={filtroNivel} onChange={e => { setFiltroNivel(e.target.value); setFiltroGrado(""); }}>
+              <option value="">Todos</option>
+              {[...new Set(recepciones.map(r => r.nivel))].map(nivel => <option key={nivel}>{nivel}</option>)}
+            </select>
+          </label>
+          <label className="text-xs font-semibold">Grado
+            <select className="ml-2 rounded border p-1" value={filtroGrado} onChange={e => setFiltroGrado(e.target.value)}>
+              <option value="">Todos</option>
+              {[...new Set(recepciones.filter(r => !filtroNivel || r.nivel === filtroNivel).map(r => r.grado))].map(grado => <option key={grado}>{grado}</option>)}
+            </select>
+          </label>
 
           <div className="flex items-center gap-2 bg-slate-50 border border-slate-200 rounded-xl px-3 py-1.5">
 

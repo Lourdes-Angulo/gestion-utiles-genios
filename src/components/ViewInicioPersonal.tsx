@@ -1,5 +1,5 @@
 import { EntradaGrafico } from './EntradaGrafico';
-import { useState } from "react";
+import { useRef, useState } from "react";
 import {
   GraduationCap, BookOpen, ClipboardCheck, Package, Users,
   CheckCircle2, Clock3, AlertTriangle, Search, ArrowRight,
@@ -8,7 +8,8 @@ import {
 import { useApp } from "../context/AppContext";
 import type { RolSIGUE } from "../lib/permisosRoles";
 import { useAlcanceRecepciones } from "../lib/useAlcanceRecepciones";
-import { asociacionesMateriales } from "../lib/alcanceMateriales";
+import { estadoLecturasInicio } from "../lib/estadoLecturasInicio";
+import { asociacionesMateriales, permiteAlcance } from "../lib/alcanceMateriales";
 
 type Props = {
   rol: Extract<RolSIGUE, "Profesora" | "Auxiliar">;
@@ -29,9 +30,10 @@ function obtenerPrimerNombre(nombreCompleto?: string) {
 }
 
 export default function ViewInicioPersonal({ rol, setVistaActiva }: Props) {
-  const { estudiantes, usuarioActivo } = useApp();
-  const { alcance, seleccionado, filas: filasDelPeriodo, listasDelPeriodo: listasAsignadas } = useAlcanceRecepciones();
+  const { estudiantes, matriculas, usuarioActivo, lecturasInicialesPendientes, fallosPorLectura } = useApp();
+  const { alcance, seleccionado, filas: filasDelPeriodo, listasDelPeriodo: listasAsignadas } = useAlcanceRecepciones(true);
   const [busqueda, setBusqueda] = useState("");
+  const graficosVistos = useRef(new Set<string>()).current;
   const profesora = rol === "Profesora";
   const { nivel, grado: aula, asignado } = alcance;
   const nombreCorto = obtenerPrimerNombre(usuarioActivo.nombre);
@@ -46,11 +48,19 @@ export default function ViewInicioPersonal({ rol, setVistaActiva }: Props) {
   const incompletos = filas.filter(f => f.condicion === "Incompleto").length;
   const pendientes = filas.filter(f => f.condicion === "Pendiente").length;
   const total = filas.length;
-  const porcentaje = total ? Math.round((completos / total) * 100) : 0;
-
-  const porcentajeCompleto = total ? Math.round((completos / total) * 100) : 0;
-  const porcentajeIncompleto = total ? Math.round((incompletos / total) * 100) : 0;
-  const porcentajePendiente = total ? Math.round((pendientes / total) * 100) : 0;
+  const carga = (...tablas: string[]) => estadoLecturasInicio(tablas, lecturasInicialesPendientes, fallosPorLectura);
+  const asignacion = carga("años", "asignaciones", "usuarios");
+  const padron = carga("años", "asignaciones", "usuarios", "matriculas");
+  const listas = carga("años", "asignaciones", "usuarios", "listas");
+  const recepciones = carga("años", "asignaciones", "usuarios", "matriculas", "listas", "recepciones");
+  const directorio = carga("años", "asignaciones", "usuarios", "matriculas", "listas", "recepciones", "estudiantes");
+  const matriculados = padron.listo && asignado && seleccionado
+    ? matriculas.filter(m => m.anio_id === seleccionado.id && permiteAlcance(rol, alcance, m.nivel, m.grado)).length : null;
+  const porcentaje = total ? Math.round(completos / total * 100) : 0;
+  const porcentajePorEstado = (cantidad: number) => total ? cantidad / total * 100 : 0;
+  const porcentajeCompleto = porcentajePorEstado(completos);
+  const limiteIncompleto = porcentajePorEstado(completos + incompletos);
+  const limitePendiente = porcentajePorEstado(completos + incompletos + pendientes);
 
   const cantidadUtiles = asociacionesMateriales(listasAsignadas).size;
 
@@ -61,9 +71,14 @@ export default function ViewInicioPersonal({ rol, setVistaActiva }: Props) {
   }).sort((a, b) => a.estudiante.nombre.localeCompare(b.estudiante.nombre, "es"));
 
   const resumenGrafico = [
-    { nombre: "Completas", valor: completos, porcentaje: porcentajeCompleto, colorBarra: "bg-emerald-500", colorFondo: "bg-emerald-50", colorTexto: "text-emerald-700" },
-    { nombre: "Incompletas", valor: incompletos, porcentaje: porcentajeIncompleto, colorBarra: "bg-amber-500", colorFondo: "bg-amber-50", colorTexto: "text-amber-700" },
-    { nombre: "Pendientes", valor: pendientes, porcentaje: porcentajePendiente, colorBarra: "bg-slate-500", colorFondo: "bg-slate-100", colorTexto: "text-slate-700" },
+    { nombre: "Completas", valor: completos, porcentaje: porcentaje, colorBarra: "bg-emerald-500", colorFondo: "bg-emerald-50", colorTexto: "text-emerald-700" },
+    { nombre: "Incompletas", valor: incompletos, porcentaje: Math.round(porcentajePorEstado(incompletos)), colorBarra: "bg-amber-500", colorFondo: "bg-amber-50", colorTexto: "text-amber-700" },
+    { nombre: "Pendientes", valor: pendientes, porcentaje: Math.round(porcentajePorEstado(pendientes)), colorBarra: "bg-slate-500", colorFondo: "bg-slate-100", colorTexto: "text-slate-700" },
+    ...(total > completos + incompletos + pendientes ? [{
+      nombre: "Sin lista", valor: total - completos - incompletos - pendientes,
+      porcentaje: Math.round(porcentajePorEstado(total - completos - incompletos - pendientes)),
+      colorBarra: "bg-slate-200", colorTexto: "text-slate-600",
+    }] : []),
   ];
 
   const estudiantesConAvance = [...filas]
@@ -78,7 +93,7 @@ export default function ViewInicioPersonal({ rol, setVistaActiva }: Props) {
     .slice(0, 5);
 
   const tarjetas = [
-    { titulo: "Estudiantes", valor: total, detalle: profesora ? "De mi aula" : "De mi nivel", Icono: Users, tono: "text-sky-700 bg-sky-50" },
+    { titulo: "Estudiantes", valor: matriculados ?? "—", detalle: profesora ? "De mi aula" : "De mi nivel", Icono: Users, tono: "text-sky-700 bg-sky-50" },
     { titulo: "Recepción completa", valor: completos, detalle: "Todos los materiales recibidos", Icono: CheckCircle2, tono: "text-emerald-700 bg-emerald-50" },
     { titulo: "Recepción incompleta", valor: incompletos, detalle: "Faltan materiales por entregar", Icono: AlertTriangle, tono: "text-amber-700 bg-amber-50" },
     { titulo: "Pendientes", valor: pendientes, detalle: "Sin entregas registradas", Icono: Clock3, tono: "text-slate-700 bg-slate-100" },
@@ -95,12 +110,14 @@ export default function ViewInicioPersonal({ rol, setVistaActiva }: Props) {
               <p className="mt-1 text-sm font-semibold text-slate-500">{profesora ? "Profesora" : "Auxiliar"}</p>
             </div>
             <div className="flex items-center gap-2 rounded-xl bg-emerald-50 px-4 py-3 text-sm font-semibold text-emerald-800">
-              <ShieldCheck size={19} /> {asignado ? (profesora ? `${nivel} · ${aula}` : nivel) : "Asignación pendiente"}
+              <ShieldCheck size={19} /> {!asignacion.listo ? asignacion.mensaje : asignado ? (profesora ? `${nivel} · ${aula}` : nivel) : "Asignación pendiente"}
             </div>
           </div>
         </section>
 
-        {!asignado ? (
+        {!asignacion.listo ? (
+          <p role={asignacion.error ? "alert" : "status"} className="rounded-xl border bg-white p-5">{asignacion.error ?? asignacion.mensaje}</p>
+        ) : !asignado ? (
           <section className="rounded-2xl border border-amber-200 bg-amber-50 p-5 text-amber-900">
             No se pudo identificar tu nivel{profesora ? " y aula" : ""} asignado. Comunícate con Administración. Por seguridad no se muestran estudiantes ni cifras institucionales.
           </section>
@@ -111,8 +128,8 @@ export default function ViewInicioPersonal({ rol, setVistaActiva }: Props) {
                 <div key={titulo} className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
                   <span className={`inline-flex rounded-xl p-2.5 ${tono}`}><Icono size={21} /></span>
                   <p className="mt-3 text-xs font-semibold text-slate-500">{titulo}</p>
-                  <p className="mt-1 text-3xl font-black text-slate-900">{valor}</p>
-                  <p className="mt-1 text-[11px] text-slate-400">{detalle}</p>
+                  <p className="mt-1 text-3xl font-black text-slate-900">{titulo === "Estudiantes" || recepciones.listo ? valor : "—"}</p>
+                  <p className="mt-1 text-[11px] text-slate-500">{(titulo === "Estudiantes" ? padron.mensaje : recepciones.mensaje) || detalle}</p>
                 </div>
               ))}
             </section>
@@ -126,23 +143,24 @@ export default function ViewInicioPersonal({ rol, setVistaActiva }: Props) {
                     <p className="text-xs text-slate-500">Distribución de estados en tu {profesora ? "aula" : "nivel"}</p>
                   </div>
                 </div>
+                {!recepciones.listo ? <p role={recepciones.error ? "alert" : "status"} className="text-sm text-slate-600">{recepciones.error ?? recepciones.mensaje}</p> :
                 <div className="flex flex-col items-center gap-5 md:flex-row md:items-center md:justify-between">
-                  <EntradaGrafico id="cumplimiento-personal" svg={false} listo={total > 0} className="relative mx-auto flex h-44 w-44 items-center justify-center">
-                    <div
-                      className="h-44 w-44 rounded-full"
-                      style={{
+                  <div className="relative mx-auto flex h-44 w-44 shrink-0 items-center justify-center">
+                    <EntradaGrafico id="cumplimiento-personal" historial={graficosVistos} svg={false} direccion="circular" listo={total > 0} className="h-44 w-44">
+                      <div className="h-full w-full rounded-full" style={{
                         background: total === 0 ? "#e2e8f0" : `conic-gradient(
                           #10b981 0% ${porcentajeCompleto}%,
-                          #f59e0b ${porcentajeCompleto}% ${porcentajeCompleto + porcentajeIncompleto}%,
-                          #64748b ${porcentajeCompleto + porcentajeIncompleto}% 100%
+                          #f59e0b ${porcentajeCompleto}% ${limiteIncompleto}%,
+                          #64748b ${limiteIncompleto}% ${limitePendiente}%,
+                          #e2e8f0 ${limitePendiente}% 100%
                         )`,
-                      }}
-                    />
+                      }} />
+                    </EntradaGrafico>
                     <div className="absolute flex h-24 w-24 flex-col items-center justify-center rounded-full bg-white text-center shadow-sm">
                       <span className="text-3xl font-black text-slate-900">{total}</span>
                       <span className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">Estudiantes</span>
                     </div>
-                  </EntradaGrafico>
+                  </div>
                   <div className="w-full space-y-3">
                     {resumenGrafico.map((item) => (
                       <div key={item.nombre} className="flex items-center justify-between gap-3 rounded-xl border border-slate-100 bg-slate-50 px-4 py-3">
@@ -157,7 +175,7 @@ export default function ViewInicioPersonal({ rol, setVistaActiva }: Props) {
                       </div>
                     ))}
                   </div>
-                </div>
+                </div>}
               </div>
 
               <div className="rounded-2xl border border-slate-200 bg-white p-6 shadow-sm">
@@ -168,8 +186,8 @@ export default function ViewInicioPersonal({ rol, setVistaActiva }: Props) {
                     <p className="text-xs text-slate-500">Vista rápida del progreso de entregas registradas</p>
                   </div>
                 </div>
-                <EntradaGrafico id="avance-personal" svg={false} listo={estudiantesConAvance.length > 0} direccion="horizontal" className="space-y-3">
-                  {estudiantesConAvance.length ? estudiantesConAvance.map(({ estudiante, progreso }) => (
+                <EntradaGrafico id="avance-personal" historial={graficosVistos} svg={false} listo={directorio.listo && estudiantesConAvance.length > 0} direccion="horizontal" className="space-y-3">
+                  {!directorio.listo ? <p role={directorio.error ? "alert" : "status"} className="text-sm text-slate-600">{directorio.error ?? directorio.mensaje}</p> : estudiantesConAvance.length ? estudiantesConAvance.map(({ estudiante, progreso }) => (
                     <div key={estudiante.id}>
                       <div className="mb-1 flex items-center justify-between gap-3 text-sm">
                         <span className="truncate font-medium text-slate-700">{estudiante.nombre}</span>
@@ -191,11 +209,11 @@ export default function ViewInicioPersonal({ rol, setVistaActiva }: Props) {
                 <section className="rounded-2xl border border-slate-200 bg-white p-6 shadow-sm">
                   <div className="flex items-center justify-between gap-4">
                     <h3 className="text-base font-bold">Avance de recepciones</h3>
-                    <strong className="text-2xl text-emerald-700">{porcentaje}%</strong>
+                    <strong className="text-2xl text-emerald-700">{recepciones.listo ? `${porcentaje}%` : "—"}</strong>
                   </div>
-                  <p className="mt-2 text-sm text-slate-500">{completos} de {total} estudiantes con entrega completa.</p>
+                  <p className="mt-2 text-sm text-slate-500">{recepciones.listo ? `${completos} de ${total} estudiantes con entrega completa.` : recepciones.mensaje}</p>
                   <div className="mt-4 h-3 overflow-hidden rounded-full bg-slate-100">
-                    <div className="h-full rounded-full bg-emerald-500 motion-safe:transition-all" style={{ width: `${porcentaje}%` }} />
+                    <div className="h-full rounded-full bg-emerald-500 motion-safe:transition-all" style={{ width: `${recepciones.listo ? porcentaje : 0}%` }} />
                   </div>
                   <button type="button" onClick={() => setVistaActiva("recepcion")} className="mt-5 flex items-center gap-2 text-sm font-bold text-emerald-700 hover:underline">
                     Ver recepciones <ArrowRight size={16} />
@@ -217,7 +235,7 @@ export default function ViewInicioPersonal({ rol, setVistaActiva }: Props) {
                       </button>
                     ))}
                   </div>
-                  <p className="mt-4 flex items-center gap-2 text-xs text-slate-500"><Layers3 size={15} /> {listasAsignadas.length} listas · {cantidadUtiles} útiles asociados</p>
+                  <p className="mt-4 flex items-center gap-2 text-xs text-slate-500"><Layers3 size={15} /> {listas.listo ? `${listasAsignadas.length} listas · ${cantidadUtiles} útiles asociados` : listas.error ?? listas.mensaje}</p>
                 </section>
               </div>
 
@@ -226,7 +244,7 @@ export default function ViewInicioPersonal({ rol, setVistaActiva }: Props) {
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div>
                       <h3 className="text-base font-bold">Estudiantes y condición de recepción</h3>
-                      <p className="mt-1 text-xs text-slate-500">{profesora ? `Aula ${aula}` : `Nivel ${nivel}`} · {total} estudiantes</p>
+                      <p className="mt-1 text-xs text-slate-500">{profesora ? `Aula ${aula}` : `Nivel ${nivel}`} · {matriculados ?? "—"} estudiantes</p>
                     </div>
                     <button type="button" onClick={() => setVistaActiva("estudiantes")} className="text-xs font-bold text-emerald-700 hover:underline">Ver estudiantes</button>
                   </div>
@@ -236,7 +254,7 @@ export default function ViewInicioPersonal({ rol, setVistaActiva }: Props) {
                   </div>
                 </div>
                 <div className="max-h-[540px] overflow-auto">
-                  {filtradas.length ? filtradas.map(({ estudiante, recepcion, condicion }) => (
+                  {!directorio.listo ? <p role={directorio.error ? "alert" : "status"} className="p-5 text-sm text-slate-600">{directorio.error ?? directorio.mensaje}</p> : filtradas.length ? filtradas.map(({ estudiante, recepcion, condicion }) => (
                     <div key={estudiante.id} className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 px-5 py-4 last:border-0 hover:bg-slate-50">
                       <div className="min-w-0 flex-1">
                         <p className="truncate text-sm font-bold text-slate-800">{estudiante.nombre}</p>

@@ -7,6 +7,7 @@ import { useConsultaAnual } from '../context/ConsultaAnualContext';
 import { supabase } from "../lib/supabaseClient";
 import { useSupabaseClerk } from "../lib/useSupabaseClerk";
 interface HeaderProps {
+  evaluador?: { nombre: string; codigo: string };
   vistaActiva: string;
   setVistaActiva: (vista: string) => void;
 }
@@ -15,6 +16,7 @@ type PerfilHeader = {
   foto_path: string | null;
 };
 export default function Header({
+  evaluador,
   vistaActiva,
   setVistaActiva,
 }: HeaderProps) {
@@ -34,7 +36,7 @@ export default function Header({
   // CARGAR DATOS DEL USUARIO ACTUAL
   // =============================================
   useEffect(() => {
-    if (!isLoaded) return;
+    if (evaluador || !isLoaded) return;
     let activo = true;
     async function cargarPerfil() {
       setPerfilHeader(null);
@@ -82,7 +84,8 @@ export default function Header({
     isSignedIn,
     clerkUserId,
     clienteClerk,
-    vistaActiva,
+    evaluador,
+  vistaActiva,
   ]);
   // =============================================
   // CARGAR FOTO DESDE SUPABASE STORAGE
@@ -91,7 +94,7 @@ export default function Header({
     let activo = true;
     async function cargarFoto() {
       setFotoPerfilUrl(null);
-      if (!perfilHeader?.foto_path) return;
+      if (evaluador || !perfilHeader?.foto_path) return;
       try {
         const cliente =
           isSignedIn && clerkUserId
@@ -126,6 +129,7 @@ export default function Header({
       activo = false;
     };
   }, [
+    evaluador,
     perfilHeader?.foto_path,
     isSignedIn,
     clerkUserId,
@@ -211,13 +215,13 @@ export default function Header({
       case "alertas":
         return "Notificaciones de reabastecimiento urgente, sobreconsumo o inactividad.";
       case "reportes":
-        return "Generación, visualización y exportación de documentos oficiales del almacén.";
+        return evaluador ? "Generación, visualización y exportación de reportes ficticios." : "Generación, visualización y exportación de documentos oficiales del almacén.";
       case "usuarios":
         return "Roles institucionales con niveles de acceso adaptados para la I.E.P.";
       case "auditoria":
         return "Consulta de actividades y operaciones registradas en el sistema.";
       case "mi_perfil":
-        return "Consulta tus datos institucionales, cambia tu contraseña y configura tu correo secundario.";
+        return evaluador ? "Consulta los datos de tu cuenta de evaluación." : "Consulta tus datos institucionales, cambia tu contraseña y configura tu correo secundario.";
       default:
         return "I.E.P. Genios del Millennium";
     }
@@ -234,10 +238,12 @@ export default function Header({
         </span>
         <h2 className="text-lg font-bold text-slate-800 tracking-tight flex items-center gap-2 leading-none">
           {getTituloVista()}
+          {evaluador && <span className="rounded-full bg-amber-100 px-2 py-1 text-xs text-amber-900">Modo demostración · Datos ficticios · Solo lectura</span>}
         </h2>
         <p className="text-[11px] text-slate-400 mt-1 font-medium truncate max-w-xl">
           {getSubtituloVista()}
         </p>
+        {evaluador && <p className="mt-1 text-[11px] text-slate-600">Información simulada para la validación de expertos. No corresponde a registros reales de la institución</p>}
       </div>
       {/* CONTROLES DEL ENCABEZADO */}
       <div className="flex shrink-0 items-center gap-1 sm:gap-3">
@@ -293,16 +299,16 @@ export default function Header({
                 alt="Fotografía del usuario"
                 className="h-full w-full object-cover"
               />
-            ) : perfilHeader?.nombre ? (
+            ) : evaluador || perfilHeader?.nombre ? (
               <span className="text-[11px] font-bold text-emerald-700">
-                {inicialesHeader}
+                {evaluador?.nombre.slice(0, 1).toUpperCase() ?? inicialesHeader}
               </span>
             ) : (
               <CircleUserRound size={19} />
             )}
           </div>
           <span className="hidden sm:inline">
-            Mi perfil
+            {evaluador ? `${evaluador.nombre} ? ${evaluador.codigo}` : "Mi perfil"}
           </span>
         </button>
       </div>

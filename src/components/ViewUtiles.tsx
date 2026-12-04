@@ -73,7 +73,8 @@ export default function ViewUtiles() {
   const alcance = alcanceMateriales(rol, seleccionado, asignacionesMateriales, usuarioActivo.id === idSesion ? usuarioActivo : undefined);
   const asociaciones = asociacionesMateriales(listasDelAlcance(listas, String(seleccionado?.anio ?? ""), rol, alcance, filtroNivel));
   const utilesDelAlcance = materialesVisibles(utiles, asociaciones, alcance.global && !filtroNivel);
-  const soloLectura = !!seleccionado && seleccionado.estado !== "Activo";
+  const { soloLecturaDemo } = useApp();
+  const soloLectura = soloLecturaDemo || !!seleccionado && seleccionado.estado !== "Activo";
 
 
 

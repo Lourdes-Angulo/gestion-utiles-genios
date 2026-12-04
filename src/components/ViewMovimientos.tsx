@@ -52,7 +52,8 @@ export default function ViewMovimientos() {
 
   const [mensajeExito, setMensajeExito] = useState("");
 
-  const puedeGestionar = ["Administrador", "Secretaria"].includes(usuarioActivo.rol);
+  const { soloLecturaDemo } = useApp();
+  const puedeGestionar = !soloLecturaDemo && ["Administrador", "Secretaria"].includes(usuarioActivo.rol);
 
   const motivosEntrada = [
     "Reabastecimiento directo",

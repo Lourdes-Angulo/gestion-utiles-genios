@@ -1,3 +1,4 @@
+import { leerPerfilDemo, registrarAcceso, type PerfilDemo, type EventoAcceso } from './lib/accesosSistema';
 import { medirLectura } from './lib/rendimientoLecturas';
 import { useCallback, useEffect, useState } from "react";
 import { useClerk } from "@clerk/react";
@@ -65,8 +66,8 @@ function MainLayout({ onLogout, rol }: Props) {
   const { modo, seleccionado, errorPeriodos } = useConsultaAnual();
   const esPersonal = rol === "Profesora" || rol === "Auxiliar";
   useEffect(() => {
-    if (esPersonal && modo !== "demo" && vistaActiva === "reportes") solicitarMovimientos();
-  }, [esPersonal, modo, vistaActiva, solicitarMovimientos]);
+    if (modo !== "demo" && ["reportes", "movimientos", "control_stock", "prediccion"].includes(vistaActiva)) solicitarMovimientos();
+  }, [modo, vistaActiva, solicitarMovimientos]);
   const consultaAnual = vistaActiva === "estudiantes" && esPersonal ? modo === "demo"
     : requiereConsultaAnual(vistaActiva, modo, seleccionado);
   const [vistasMontadas, setVistasMontadas] = useState<string[]>([]);
@@ -85,7 +86,7 @@ function MainLayout({ onLogout, rol }: Props) {
   };
 
   const dependencias: Record<string, string[]> = {
-    inicio: esPersonal ? ["matriculas", "asignaciones", "estudiantes", "usuarios", "listas", "recepciones"] : [],
+    inicio: [],
     estudiantes: ["años", "matriculas", "estudiantes", "asignaciones", "usuarios"],
     listas: ["años", "listas", "asignaciones", "usuarios", "utiles"],
     utiles: ["años", "utiles", "listas", "asignaciones", "usuarios"],
@@ -166,10 +167,11 @@ export default function App() {
   const [verificandoSesion, setVerificandoSesion] = useState(true);
   const [errorAcceso, setErrorAcceso] = useState("");
   const [reintento, setReintento] = useState(0);
+  const [demoValidada, setDemoValidada] = useState<{ identidad: string; perfil: PerfilDemo }>();
 
   const esRutaRecuperacion = window.location.pathname === "/restablecer-contrasena";
   const esClerk = isSignedIn === true && !!clerkUserId;
-  const esDemoJaime = esClerk && !!import.meta.env.VITE_DEMO_CLERK_USER_ID && clerkUserId === import.meta.env.VITE_DEMO_CLERK_USER_ID;
+  const esJaimeAnterior = esClerk && !!import.meta.env.VITE_DEMO_CLERK_USER_ID && clerkUserId === import.meta.env.VITE_DEMO_CLERK_USER_ID;
   const identidadActual = esClerk ? `clerk:${clerkUserId}` : sesionSupabase ? `supabase:${sesionSupabase.user.id}` : null;
 
   const verificarSupabase = useCallback(async (session: Session): Promise<PerfilValidado> => {
@@ -220,12 +222,16 @@ export default function App() {
     setRol(null);
     setPerfilId(null);
     setIdentidadValidada(null);
+    setDemoValidada(undefined);
     setRequiereCambio(false);
     setErrorAcceso("");
   }, []);
 
-  const cerrarSesion = async () => {
+  const cerrarSesion = async (evento: EventoAcceso = "Solicitud de cierre") => {
     try {
+      if (esClerk || sesionSupabase) {
+        await registrarAcceso(esClerk ? supabaseClerk : supabase, evento).catch(() => undefined);
+      }
       if (esClerk) await clerk.signOut();
       if (sesionSupabase) {
         const { error } = await supabase.auth.signOut();
@@ -252,14 +258,14 @@ export default function App() {
     setErrorAcceso("");
 
     // Cuando no hay sesión, mostrar directamente el formulario de acceso.
-    if (!identidadActual || esDemoJaime) {
-      if (!identidadActual) limpiarEstado();
+    if (!identidadActual) {
+      limpiarEstado();
       setVerificandoSesion(false);
       return () => { activo = false; };
     }
 
     // No desmontar módulos ni formularios al actualizar tokens de la MISMA identidad.
-    if (identidadValidada === identidadActual && rol && perfilId) {
+    if (demoValidada?.identidad === identidadActual || (identidadValidada === identidadActual && rol && perfilId)) {
       setVerificandoSesion(false);
       return () => { activo = false; };
     }
@@ -267,6 +273,20 @@ export default function App() {
     setVerificandoSesion(true);
     const verificar = async () => {
       try {
+        if (esClerk) {
+          const { data, error } = await medirLectura("identidad de evaluación Clerk", () =>
+            supabaseClerk.rpc("sigue_identificar_evaluador"));
+          if (!activo) return;
+          const demo = leerPerfilDemo(data);
+          if (demo?.aislado || (esJaimeAnterior && (!demo || demo.codigo === "ING-0001"))) {
+            setDemoValidada({ identidad: identidadActual, perfil: demo ?? { codigo: "ING-0001", nombre: "Jaime" } });
+            if (demo?.aislado) void registrarAcceso(supabaseClerk, "Inicio verificado").catch(() => undefined);
+            return;
+          }
+          if (demo || (error && error.code !== "PGRST202")) {
+            throw new Error("No se pudo verificar el aislamiento de la cuenta de evaluación.");
+          }
+        }
         const perfil = esClerk && clerkUserId
           ? await verificarClerk(clerkUserId)
           : sesionSupabase
@@ -278,6 +298,7 @@ export default function App() {
         setPerfilId(perfil.id);
         setIdentidadValidada(identidadActual);
         setRequiereCambio(perfil.requiereCambio);
+        if (!perfil.requiereCambio) void registrarAcceso(esClerk ? supabaseClerk : supabase, "Inicio verificado").catch(() => undefined);
       } catch (e) {
         if (!activo) return;
         setIdentidadValidada(null);
@@ -290,7 +311,7 @@ export default function App() {
     };
     queueMicrotask(() => { if (activo) void verificar(); });
     return () => { activo = false; };
-  }, [clerkCargado, supabaseInicializado, identidadActual, identidadValidada, rol, perfilId, esClerk, clerkUserId, esDemoJaime, sesionSupabase?.user.id, verificarClerk, verificarSupabase, limpiarEstado, reintento]);
+  }, [clerkCargado, supabaseInicializado, identidadActual, identidadValidada, rol, perfilId, esClerk, clerkUserId, esJaimeAnterior, demoValidada, supabaseClerk, sesionSupabase?.user.id, verificarClerk, verificarSupabase, limpiarEstado, reintento]);
 
   // Cerrar sesión tras 10 minutos de inactividad real, sin reiniciar al cambiar pestaña.
   useEffect(() => {
@@ -307,7 +328,7 @@ export default function App() {
       const ultimo = Number(localStorage.getItem(ACTIVIDAD_KEY));
       if (ultimo > 0 && Date.now() - ultimo >= INACTIVIDAD_MS) {
         cerrando = true;
-        void cerrarSesion();
+        void cerrarSesion("Solicitud por inactividad");
       }
     };
     const marcarActividad = () => {
@@ -344,6 +365,7 @@ export default function App() {
     setRol(perfil.rol);
     setPerfilId(perfil.id);
     setRequiereCambio(false);
+    void registrarAcceso(esClerk ? supabaseClerk : supabase, "Inicio verificado").catch(() => undefined);
   };
 
   if (!clerkCargado || !supabaseInicializado || verificandoSesion) {
@@ -355,16 +377,16 @@ export default function App() {
   const perfilVigente = identidadActual !== null && identidadValidada === identidadActual;
   const permitirDatos = autenticado && perfilVigente && !!rol && !requiereCambio;
 
-  if (esDemoJaime) return <DemoJaime onLogout={() => void cerrarSesion()} />;
+  if (demoValidada && demoValidada.identidad === identidadActual) return <DemoJaime perfil={demoValidada.perfil} onLogout={() => void cerrarSesion()} />;
 
   return (
     <AppProvider key={JSON.stringify([identidadActual, perfilId, rol])} cliente={cliente} habilitado={permitirDatos} idUsuario={perfilId} rolUsuario={rol}>
       {esRutaRecuperacion ? <ViewRestablecerContrasena />
         : !autenticado ? <Login onLoginSuccess={() => { /* onAuthStateChange actualiza la sesión */ }} />
         : autenticado && perfilVigente && rol && requiereCambio
-          ? <ViewCambioObligatorio proveedor={esClerk ? "clerk" : "supabase"} onCompletado={comprobarCambio} onLogout={cerrarSesion} />
+          ? <ViewCambioObligatorio proveedor={esClerk ? "clerk" : "supabase"} onCompletado={comprobarCambio} onLogout={() => cerrarSesion()} />
         : autenticado && perfilVigente && rol
-          ? <MainLayout rol={rol} onLogout={cerrarSesion} />
+          ? <MainLayout rol={rol} onLogout={() => cerrarSesion()} />
           : <div className="flex min-h-screen items-center justify-center bg-slate-50 p-6">
               <div className="max-w-md space-y-4 rounded-2xl border bg-white p-6 text-center">
                 <h2 className="font-bold text-slate-800">No se pudo validar la sesión</h2>

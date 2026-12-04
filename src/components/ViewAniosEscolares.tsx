@@ -16,7 +16,8 @@ type Detalle = { id: string; cierre_id: string; util_id: string; saldo_apertura:
 type Cierre = { id: string; anio_id: string; destino_id: string; creado_en: string; responsable: string; observaciones: string };
 
 function GestionRealAniosEscolares({ soloPreparacion = false }: { soloPreparacion?: boolean }) {
-  const { cliente, estudiantes, utiles, recargarDatos, matriculas: matriculasCompartidas } = useApp();
+  const { cliente, estudiantes, utiles, recargarDatos, matriculas: matriculasCompartidas,
+    soloLecturaDemo, aniosEscolares, listas, recepcionesAnuales } = useApp();
   const [anios, setAnios] = useState<AnioEscolar[]>([]);
   const [matriculas, setMatriculas] = useState<Matricula[]>([]);
   const [decisiones, setDecisiones] = useState<Continuidad[]>([]);
@@ -38,6 +39,14 @@ function GestionRealAniosEscolares({ soloPreparacion = false }: { soloPreparacio
   const [situacionFiltro, setSituacionFiltro] = useState('');
 
   const cargar = useCallback(async () => {
+    if (soloLecturaDemo) {
+      setAnios(aniosEscolares); setMatriculas(matriculasCompartidas);
+      setContadores({
+        listas: Object.fromEntries(aniosEscolares.map(p => [String(p.anio), listas.filter(l => String(l.anioEscolar) === String(p.anio)).length])),
+        recepciones: Object.fromEntries(aniosEscolares.map(p => [p.id, recepcionesAnuales.filter(r => r.anio_id === p.id).length])),
+      });
+      return;
+    }
     const resultados = await Promise.all([
       cliente.from('anios_escolares').select('*').order('anio', { ascending: false }),
       cliente.from('matriculas').select('*'), cliente.from('continuidad_estudiantes').select('*'),
@@ -76,11 +85,12 @@ function GestionRealAniosEscolares({ soloPreparacion = false }: { soloPreparacio
       listas: listasRespuesta.error ? null : listasPorAnio,
       recepciones: recepcionesRespuesta.error ? null : recepcionesPorAnio,
     });
-  }, [cliente]);
+  }, [cliente, soloLecturaDemo, aniosEscolares, matriculasCompartidas, listas, recepcionesAnuales]);
 
   useEffect(() => { let vigente = true; cargar().catch(e => { if (vigente) setError(e.message); }).finally(() => { if (vigente) setCargando(false); }); return () => { vigente = false; }; }, [cargar, matriculasCompartidas]);
 
   async function ejecutar(accion: string, datos: Record<string, unknown>) {
+    if (soloLecturaDemo) return false;
     setOcupado(true); setError(''); setMensaje('');
     try {
       await operarAnio(cliente, accion, datos);
@@ -147,7 +157,7 @@ function GestionRealAniosEscolares({ soloPreparacion = false }: { soloPreparacio
           Administre el año en curso y prepare el siguiente: continuidad de estudiantes, sobrantes e inventario.
         </p>
       </div>
-      {!soloPreparacion && anios.length === 0 &&
+      {!soloLecturaDemo && !soloPreparacion && anios.length === 0 &&
         <button type="button" className={boton} onClick={() => setCrear(!crear)}>
           <Plus size={16} className="mr-1 inline" />Crear primer año
         </button>}
@@ -211,7 +221,7 @@ function GestionRealAniosEscolares({ soloPreparacion = false }: { soloPreparacio
         </div>)}
       </section>
 
-      {!soloPreparacion && activo && <section className="space-y-3">
+      {!soloLecturaDemo && !soloPreparacion && activo && <section className="space-y-3">
         <div>
           <h2 className="font-bold text-slate-900">Preparar {activo.anio + 1}</h2>
           <p className="mt-1 text-sm text-slate-500">
@@ -256,7 +266,7 @@ function GestionRealAniosEscolares({ soloPreparacion = false }: { soloPreparacio
     </form>}
 
       {/* Hasta crear un segundo período, las operaciones regulares se hacen desde el menú lateral. */}
-      {!primerAnioEnCurso && <>
+      {!soloLecturaDemo && !primerAnioEnCurso && <>
       <nav className="flex flex-wrap gap-2" aria-label="Secciones del año">
         {[
           ...(origen ? [['continuidad', 'Continuidad de estudiantes']] : []),
