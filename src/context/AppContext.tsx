@@ -16,8 +16,10 @@ import type { AnioEscolar, Matricula, EvaluacionStock } from '../lib/aniosEscola
 import { operarAnio } from '../lib/aniosEscolares';
 import { ConsultaAnualProvider } from './ConsultaAnualContext';
 import { leerFilasInstitucionales, medirLectura } from '../lib/rendimientoLecturas';
+import { leerMovimientosRecientesInicio, leerResumenMovimientosInicio, type MovimientoReciente, type ResumenMovimientosInicio } from '../lib/movimientosInicio';
 import { falloLecturaInstitucional, verificarActorLecturas } from '../lib/lecturasInstitucionales';
-interface AppContextType {
+export interface AppContextType {
+  soloLecturaDemo?: boolean;
   rolSesion: RolSIGUE | null;
   idSesion: string | null;
   cliente: SupabaseClient;
@@ -35,9 +37,12 @@ interface AppContextType {
   recepciones: Recepcion[];
   recepcionesAnuales: Recepcion[];
   movimientosAnuales: Movimiento[];
+  resumenMovimientosInicio?: ResumenMovimientosInicio | null;
+  movimientosRecientesInicio?: MovimientoReciente[];
   consultaRecepciones: { lista: boolean; error: string; recepcionesDisponibles?: boolean };
   erroresLecturas: string[];
   lecturasInicialesPendientes: string[];
+  fallosPorLectura?: Record<string, string>;
   solicitarMovimientos: () => void;
 
   movimientos: Movimiento[];
@@ -91,7 +96,7 @@ interface AppContextType {
   actualizarConfiguracion: (config: any) => void;
 
 }
-const AppContext = createContext<AppContextType | undefined>(undefined);
+export const AppContext = createContext<AppContextType | undefined>(undefined);
 const HABILITAR_RECONCILIACION_AUTOMATICA = false;
 
 export const AppProvider = ({ children, cliente, habilitado = false, idUsuario, rolUsuario }: { children: ReactNode; cliente?: SupabaseClient; habilitado?: boolean; idUsuario?: string | null; rolUsuario?: RolSIGUE | null }) => {
@@ -113,8 +118,11 @@ export const AppProvider = ({ children, cliente, habilitado = false, idUsuario, 
 
   const [recepcionesAnuales, setRecepciones] = useState<Recepcion[]>([]);
   const [consultaRecepciones, setConsultaRecepciones] = useState<AppContextType["consultaRecepciones"]>({ lista: false, error: "" });
+  const [fallosPorLectura, setFallosPorLectura] = useState<Record<string, string>>({});
   const [erroresLecturas, setErroresLecturas] = useState<string[]>([]);
 
+  const [resumenMovimientosInicio, setResumenMovimientosInicio] = useState<ResumenMovimientosInicio | null>(null);
+  const [movimientosRecientesInicio, setMovimientosRecientesInicio] = useState<MovimientoReciente[]>([]);
   const [movimientosAnuales, setMovimientos] = useState<Movimiento[]>([]);
   const periodoActivoId = aniosEscolares.find(a => a.estado === "Activo")?.id;
   const recepciones = React.useMemo(() => aniosEscolares.length
@@ -131,7 +139,7 @@ export const AppProvider = ({ children, cliente, habilitado = false, idUsuario, 
   const [usuarios, setUsuarios] = useState<Usuario[]>([]);
 
   const [lecturasInicialesPendientes, setLecturasInicialesPendientes] = useState<string[]>([
-    "años", "matriculas", "asignaciones", "utiles", "estudiantes", "usuarios", "listas", "recepciones", "movimientos", "alertas",
+    "años", "matriculas", "asignaciones", "utiles", "estudiantes", "usuarios", "listas", "recepciones", "movimientos", "resumenInicio", "recientesInicio", "alertas",
   ]);
   const [datosListos, setDatosListos] = useState(false);
 
@@ -165,8 +173,11 @@ export const AppProvider = ({ children, cliente, habilitado = false, idUsuario, 
     setRecepciones([]);
     setConsultaRecepciones({ lista: false, error: "" });
     setErroresLecturas([]);
+    setFallosPorLectura({});
     setUtiles([]);
     setMovimientos([]);
+    setResumenMovimientosInicio(null);
+    setMovimientosRecientesInicio([]);
     setAlertas([]);
     setDatosListos(false);
     return;
@@ -190,9 +201,17 @@ export const AppProvider = ({ children, cliente, habilitado = false, idUsuario, 
       try { resultado = await medirLectura(tabla, consulta); }
       catch { resultado = { data: null, error: { message: "La consulta no se completó." } }; }
       if (signal.aborted) return "";
+      const aviso = informar(etiqueta, resultado.error);
+      setFallosPorLectura(prev => {
+        if (aviso) return prev[tabla] === aviso ? prev : { ...prev, [tabla]: aviso };
+        if (!prev[tabla]) return prev;
+        const siguiente = { ...prev };
+        delete siguiente[tabla];
+        return siguiente;
+      });
       aplicar(resultado.data);
       marcarLista(tabla);
-      return informar(etiqueta, resultado.error);
+      return aviso;
     }
     const cargarDatos = async () => {
       const { data: actor, error: errorActor } = await medirLectura("actor institucional", () =>
@@ -211,11 +230,46 @@ export const AppProvider = ({ children, cliente, habilitado = false, idUsuario, 
       if (errorPeriodos && !["42P01", "PGRST205"].includes(errorPeriodos.code)) throw new Error(errorPeriodos.message);
 
       setErroresLecturas(!errorPeriodos && !periodos?.length ? ["Supabase no devolvió años escolares visibles para esta sesión."] : []);
+      const falloAnual = falloLecturaInstitucional("Años escolares", errorPeriodos);
+      setFallosPorLectura(prev => {
+        if (falloAnual) return { ...prev, "años": falloAnual };
+        if (!prev["años"]) return prev;
+        const siguiente = { ...prev };
+        delete siguiente["años"];
+        return siguiente;
+      });
       const activo = (periodos as AnioEscolar[] | null)?.find(anio => anio.estado === "Activo");
       setAniosEscolares((periodos ?? []) as AnioEscolar[]);
       marcarLista("años");
       setRevisionAutorizada(revision);
       if (periodos?.length) setConfiguracionColegio(prev => ({ ...prev, anioEscolar: activo ? String(activo.anio) : "" }));
+
+      const panelPrioritario = rolUsuario === "Administrador" || rolUsuario === "Secretaria";
+      const sinPeriodo = { data: null, error: { message: "No se ha verificado un año escolar activo." } };
+      const cargarResumen = () => cargar("resumenInicio", "Gráficos de movimientos",
+          () => activo ? leerResumenMovimientosInicio(supabase, activo.id, signal) : Promise.resolve(sinPeriodo),
+          setResumenMovimientosInicio);
+      const cargarUtiles = () => cargar("utiles", "Catálogo y stock", async () => {
+        const [catalogo, stock] = await Promise.all([
+          medirLectura("útiles", () => leerFilas("utiles")),
+          activo ? medirLectura("evaluaciones de stock", () =>
+            panelPrioritario
+              ? leerFilasInstitucionales(supabase, "evaluaciones_stock", signal, false, {
+                  columnas: "util_id,bueno,comprometido,deteriorado,vencido,inutilizable", anioId: activo.id,
+                })
+              : supabase.from("evaluaciones_stock").select("*").eq("anio_id", activo.id).abortSignal(signal)) : { data: [], error: null },
+        ]);
+        if (catalogo.error || stock.error) return { data: null, error: catalogo.error ?? stock.error };
+        const evaluaciones = new Map(((stock.data ?? []) as EvaluacionStock[]).map(e => [e.util_id, e]));
+        return { error: null, data: (catalogo.data ?? []).map(u => {
+          const e = evaluaciones.get(u.id);
+          return { ...u, stockDisponible: e?.bueno ?? u.stockActual, stockComprometido: e?.comprometido ?? 0,
+            stockNoApto: e ? e.deteriorado + e.vencido + e.inutilizable : 0 };
+        }) };
+      }, data => setUtiles((data ?? []) as UtilEscolar[]));
+
+      if (panelPrioritario) void cargarResumen();
+      const stockPrioritario = panelPrioritario ? cargarUtiles() : undefined;
 
       const matriculas = cargar("matriculas", "Matrículas",
         () => errorPeriodos ? Promise.resolve({ data: null, error: errorPeriodos }) : leerFilas("matriculas"),
@@ -234,30 +288,20 @@ export const AppProvider = ({ children, cliente, habilitado = false, idUsuario, 
       const asignaciones = cargar("asignaciones", "Asignaciones anuales", () => esPersonal
         ? supabase.from("asignaciones_personal_anuales").select("anio_id,nivel,grado").eq("usuario_id", idUsuario).abortSignal(signal)
         : Promise.resolve({ data: [], error: null }), data => setAsignacionesMateriales((data ?? []) as AsignacionMateriales[]));
-      const utiles = cargar("utiles", "Catálogo y stock", async () => {
-        const [catalogo, stock] = await Promise.all([
-          medirLectura("útiles", () => leerFilas("utiles")),
-          activo ? medirLectura("evaluaciones de stock", () =>
-            supabase.from("evaluaciones_stock").select("*").eq("anio_id", activo.id).abortSignal(signal)) : { data: [], error: null },
-        ]);
-        if (catalogo.error || stock.error) return { data: null, error: catalogo.error ?? stock.error };
-        const evaluaciones = new Map(((stock.data ?? []) as EvaluacionStock[]).map(e => [e.util_id, e]));
-        return { error: null, data: (catalogo.data ?? []).map(u => {
-          const e = evaluaciones.get(u.id);
-          return { ...u, stockDisponible: e?.bueno ?? u.stockActual, stockComprometido: e?.comprometido ?? 0,
-            stockNoApto: e ? e.deteriorado + e.vencido + e.inutilizable : 0 };
-        }) };
-      }, data => setUtiles((data ?? []) as UtilEscolar[]));
-
-      const movimientos = esPersonal ? Promise.resolve("") : cargar("movimientos", "Movimientos", () => leerFilas("movimientos", true),
-        data => setMovimientos((data ?? []) as Movimiento[]));
+      const utiles = stockPrioritario ?? cargarUtiles();
+      if (!esPersonal) {
+        if (!panelPrioritario) void cargarResumen();
+        void cargar("recientesInicio", "Movimientos recientes",
+          () => activo ? leerMovimientosRecientesInicio(supabase, activo.id, signal) : Promise.resolve(sinPeriodo),
+          filas => setMovimientosRecientesInicio((filas ?? []) as MovimientoReciente[]));
+      }
       const alertas = cargar("alertas", "Alertas", () => supabase.from("alertas").select("*").order("id", { ascending: false }).abortSignal(signal),
         data => setAlertas((data ?? []) as Alerta[]));
 
       const errores = await Promise.all([matriculas, listas, recepciones, asignaciones, perfiles, estudiantes]);
       if (signal.aborted) return;
       setConsultaRecepciones({ lista: true, error: errores.filter(Boolean).join(" · "), recepcionesDisponibles: !errores[2] });
-      const [errorStock, , errorAlertas] = await Promise.all([utiles, movimientos, alertas]);
+      const [errorStock, errorAlertas] = await Promise.all([utiles, alertas]);
       if (!signal.aborted) setDatosListos(!errorStock && !errorAlertas);
     };
 
@@ -276,10 +320,15 @@ export const AppProvider = ({ children, cliente, habilitado = false, idUsuario, 
         setListas([]);
         setUtiles([]);
         setMovimientos([]);
+        setResumenMovimientosInicio(null);
+        setMovimientosRecientesInicio([]);
         setAlertas([]);
         setDatosListos(false);
         setErrorPeriodos(aviso);
         setErroresLecturas([aviso]);
+        setFallosPorLectura(Object.fromEntries(
+          ["años", "matriculas", "asignaciones", "utiles", "estudiantes", "usuarios", "listas", "recepciones", "movimientos", "resumenInicio", "recientesInicio", "alertas"].map(tabla => [tabla, aviso]),
+        ));
         setConsultaRecepciones({ lista: true, error: aviso });
         setLecturasInicialesPendientes([]);
       });
@@ -287,9 +336,9 @@ export const AppProvider = ({ children, cliente, habilitado = false, idUsuario, 
     return () => controlador.abort();
   }, [supabase, habilitado, idUsuario, rolUsuario, revision]);
   useEffect(() => {
-    if (!habilitado || !movimientosSolicitados || revisionAutorizada !== revision ||
-      (rolUsuario !== "Profesora" && rolUsuario !== "Auxiliar")) return;
+    if (!habilitado || !movimientosSolicitados || revisionAutorizada !== revision) return;
     const controlador = new AbortController();
+    setLecturasInicialesPendientes(prev => prev.includes("movimientos") ? prev : [...prev, "movimientos"]);
     queueMicrotask(() => {
       if (controlador.signal.aborted) return;
       void medirLectura("movimientos por solicitud", async () => {
@@ -801,6 +850,7 @@ export const AppProvider = ({ children, cliente, habilitado = false, idUsuario, 
 
       : u));
 
+    if (data) setRevision(v => v + 1);
   };
   const resolverAlerta = async (alertaId: string) => {
 
@@ -884,9 +934,12 @@ export const AppProvider = ({ children, cliente, habilitado = false, idUsuario, 
         recepciones,
         recepcionesAnuales,
         movimientosAnuales,
+        resumenMovimientosInicio,
+        movimientosRecientesInicio,
         consultaRecepciones,
         erroresLecturas,
         lecturasInicialesPendientes,
+        fallosPorLectura,
         solicitarMovimientos,
 
         movimientos,

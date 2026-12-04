@@ -1,7 +1,8 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useApp } from "../context/AppContext";
 import { useConsultaAnual } from "../context/ConsultaAnualContext";
+import { estadoLecturasInicio } from "./estadoLecturasInicio";
 import { alcanceMateriales, listasDelAlcance } from "./alcanceMateriales";
 import { filasRecepcion, filtrosIniciales, gradosPorNivel } from "./alcanceRecepciones";
 
@@ -31,9 +32,9 @@ function nombresDelPeriodo(cliente: SupabaseClient, alcanceSesion: () => void, a
   return actual;
 }
 
-export function useAlcanceRecepciones() {
+export function useAlcanceRecepciones(progresivo = false) {
   const { cliente, rolSesion: rol, idSesion, solicitarMovimientos, usuarioActivo, asignacionesMateriales, listas, matriculas,
-    estudiantes, recepcionesAnuales, consultaRecepciones } = useApp();
+    estudiantes, recepcionesAnuales, consultaRecepciones, lecturasInicialesPendientes, fallosPorLectura } = useApp();
   const { seleccionado, seleccionar, periodos } = useConsultaAnual();
   const [filtros, setFiltros] = useState(filtrosIniciales);
   const anioId = seleccionado?.id;
@@ -50,17 +51,29 @@ export function useAlcanceRecepciones() {
     });
     return () => { vigente = false; };
   }, [anioId, cliente, historico, idSesion, solicitarMovimientos]);
-  const alcance = alcanceMateriales(rol, seleccionado, asignacionesMateriales, usuarioActivo.id === idSesion ? usuarioActivo : undefined);
+  const alcance = useMemo(() => alcanceMateriales(rol, seleccionado, asignacionesMateriales,
+    usuarioActivo.id === idSesion ? usuarioActivo : undefined), [rol, seleccionado?.id, seleccionado?.estado, asignacionesMateriales, usuarioActivo, idSesion]);
   const nivel = alcance.global ? filtros.nivel : "";
   const nivelGrados = alcance.global ? nivel : alcance.nivel;
   const grados = nivelGrados === "Inicial" || nivelGrados === "Primaria"
     ? gradosPorNivel[nivelGrados] : [...gradosPorNivel.Inicial, ...gradosPorNivel.Primaria];
   const grado = rol !== "Profesora" && grados.includes(filtros.grado) ? filtros.grado : "";
   const efectivos = { nivel, grado, estado: filtros.estado };
-  const listasDelPeriodo = listasDelAlcance(listas, String(seleccionado?.anio ?? ""), rol, alcance);
-  const filasConsultadas = seleccionado && consultaRecepciones.lista && (!consultaRecepciones.error || consultaRecepciones.recepcionesDisponibles)
-    ? filasRecepcion(seleccionado.id, rol, alcance, efectivos, matriculas, recepcionesAnuales, estudiantes, listasDelPeriodo,
-      nombres?.anioId === anioId && nombres?.sesion === idSesion ? nombres?.datos : undefined) : [];
-  const filas = consultaRecepciones.error ? filasConsultadas.filter(fila => fila.recepcion) : filasConsultadas;
+  const anio = seleccionado?.anio;
+  const listasDelPeriodo = useMemo(() => listasDelAlcance(listas, String(anio ?? ""), rol, alcance),
+    [listas, anio, rol, alcance]);
+  const cargaProgresiva = estadoLecturasInicio(
+    ["años", "asignaciones", "usuarios", "matriculas", "listas", "recepciones"],
+    lecturasInicialesPendientes, fallosPorLectura,
+  );
+  const tieneFilas = progresivo ? cargaProgresiva.listo
+    : consultaRecepciones.lista && (!consultaRecepciones.error || consultaRecepciones.recepcionesDisponibles);
+  const nombresAutorizados = nombres?.anioId === anioId && nombres?.sesion === idSesion ? nombres?.datos : undefined;
+  const filasConsultadas = useMemo(() => anioId && tieneFilas
+    ? filasRecepcion(anioId, rol, alcance, { nivel, grado, estado: filtros.estado }, matriculas, recepcionesAnuales,
+      estudiantes, listasDelPeriodo, nombresAutorizados) : [],
+  [anioId, tieneFilas, rol, alcance, nivel, grado, filtros.estado, matriculas, recepcionesAnuales,
+    estudiantes, listasDelPeriodo, nombresAutorizados]);
+  const filas = !progresivo && consultaRecepciones.error ? filasConsultadas.filter(fila => fila.recepcion) : filasConsultadas;
   return { rol, alcance, seleccionado, seleccionar, periodos, filtros: efectivos, setFiltros, grados, filas, listasDelPeriodo, consultaRecepciones };
 }

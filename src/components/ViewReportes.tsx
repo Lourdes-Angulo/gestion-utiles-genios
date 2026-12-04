@@ -57,7 +57,7 @@ function PanelGrafico({
 
 export default function ViewReportes({ consultaEstudiantes }: { consultaEstudiantes: ConsultaEstudiantesDesplegable }) {
   const graficosVistos = useRef(new Set<string>()).current;
-  const { utiles: productos, movimientosAnuales, configuracionColegio } = useApp();
+  const { utiles: productos, movimientosAnuales, configuracionColegio, soloLecturaDemo } = useApp();
   const datos = useAlcanceRecepciones();
   const { filas: alumnosReporte, alcance, filtros, seleccionado, listasDelPeriodo, consultaRecepciones } = datos;
   const institucional = alcance.global && !filtros.nivel && !filtros.grado && !filtros.estado;
@@ -137,7 +137,7 @@ export default function ViewReportes({ consultaEstudiantes }: { consultaEstudian
     doc.text(configuracionColegio.nombre || "I.E.P. Genios del Millennium", 14, 18);
     doc.setFontSize(9);
     doc.setTextColor(120);
-    doc.text("Sistema de Gestión de Útiles Escolares", 14, 24);
+    doc.text(soloLecturaDemo ? "Demostración - Datos ficticios - Sin validez institucional" : "Sistema de Gestión de Útiles Escolares", 14, 24);
 
     let titulo = "";
     let head: string[][] = [];
@@ -180,7 +180,7 @@ export default function ViewReportes({ consultaEstudiantes }: { consultaEstudian
       headStyles: { fillColor: [16, 122, 87], textColor: 255 },
       alternateRowStyles: { fillColor: [245, 248, 250] },
     });
-    doc.save(`Reporte-${reporteActivo}-${new Date().toISOString().slice(0, 10)}.pdf`);
+    doc.save(`${soloLecturaDemo ? "Demostracion-" : ""}Reporte-${reporteActivo}-${new Date().toISOString().slice(0, 10)}.pdf`);
     setDescargaExitosa(true);
     window.setTimeout(() => setDescargaExitosa(false), 3000);
   };
@@ -199,10 +199,10 @@ export default function ViewReportes({ consultaEstudiantes }: { consultaEstudian
         materialesCierre={disponibles && alcance.global && seleccionado.estado === "Cerrado"
           ? institucional ? "todos" : new Set(asociaciones.keys()) : undefined} />
       {reporteActivo === "stock" && <p className="text-sm text-slate-600">
-        {seleccionado?.estado === "Activo" ? "Stock institucional por producto. El filtro acota los materiales; las unidades son compartidas."
+        {seleccionado?.estado === "Activo" ? soloLecturaDemo ? "Stock ficticio por producto. El filtro acota los materiales; las unidades son compartidas." : "Stock institucional por producto. El filtro acota los materiales; las unidades son compartidas."
           : "El stock actual solo se muestra para el año activo."}
       </p>}
-      {reporteActivo === "consumo" && !institucional && <p className="text-sm text-slate-600">Se muestran las entradas vinculadas a las matrículas filtradas. Los movimientos institucionales sin matrícula se consultan en el resumen general.</p>}
+      {reporteActivo === "consumo" && !institucional && <p className="text-sm text-slate-600">Se muestran las entradas vinculadas a las matrículas filtradas. {soloLecturaDemo ? "Los movimientos ficticios sin matrícula se consultan en el resumen general." : "Los movimientos institucionales sin matrícula se consultan en el resumen general."}</p>}
       {descargaExitosa && (
         <div role="status" className="flex items-center gap-2 rounded-xl border border-emerald-200 bg-emerald-50 p-4 text-xs font-bold text-emerald-800">
           <CheckCircle2 className="h-5 w-5" /> PDF descargado correctamente.
@@ -392,7 +392,7 @@ export default function ViewReportes({ consultaEstudiantes }: { consultaEstudian
             <PanelGrafico titulo="Tasa de cumplimiento" descripcion="Proporción de entregas completas, incompletas y pendientes">
               {totalEntregas > 0 ? (
                 <div className="h-56 w-full">
-                  <EntradaGrafico id="entregas" direccion="suave" className="h-full w-full" historial={graficosVistos}>
+                  <EntradaGrafico id="entregas" direccion="circular" className="h-full w-full" historial={graficosVistos}>
                     <ResponsiveContainer width="100%" height="100%">
                       <PieChart>
                         <Pie isAnimationActive={false} data={datosEntregas} dataKey="value" cx="50%" cy="50%" innerRadius={52} outerRadius={75} paddingAngle={3}>

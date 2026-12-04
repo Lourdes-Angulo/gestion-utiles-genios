@@ -374,6 +374,7 @@ export default function ViewEstudiantes({
 
 
   const [filtroBusqueda, setFiltroBusqueda] = useState("");
+  const [pagina, setPagina] = useState(1);
 
   const [filtroGrado, setFiltroGrado] = useState("");
 
@@ -477,7 +478,8 @@ export default function ViewEstudiantes({
 
 
 
-  const puedeRegistrar = Boolean(
+  const { soloLecturaDemo } = useApp();
+  const puedeRegistrar = !soloLecturaDemo && Boolean(
 
     rol &&
 
@@ -622,6 +624,7 @@ export default function ViewEstudiantes({
 
 
   const handleBuscarDni = async () => {
+    if (soloLecturaDemo) return;
 
     if (!autorizacionDatos) {
 
@@ -936,6 +939,12 @@ export default function ViewEstudiantes({
 
 
 
+  const porPagina = 20;
+  const paginas = Math.max(1, Math.ceil(estudiantesFiltrados.length / porPagina));
+  const paginaVisible = Math.min(pagina, paginas);
+  const desde = (paginaVisible - 1) * porPagina;
+  const estudiantesPagina = estudiantesFiltrados.slice(desde, desde + porPagina);
+
   return (
 
     <div className="flex-1 space-y-6 overflow-y-auto bg-[#f0f4f8] p-5 md:p-8">
@@ -977,7 +986,7 @@ export default function ViewEstudiantes({
 
             value={filtroBusqueda}
 
-            onChange={(e) => setFiltroBusqueda(e.target.value)}
+            onChange={(e) => { setFiltroBusqueda(e.target.value); setPagina(1); }}
 
             placeholder="Buscar nombre, código o DNI..."
 
@@ -1002,6 +1011,7 @@ export default function ViewEstudiantes({
               onChange={(e) => {
 
                 setFiltroNivel(e.target.value);
+                setPagina(1);
 
                 setFiltroGrado("");
 
@@ -1027,7 +1037,7 @@ export default function ViewEstudiantes({
 
             value={filtroGrado}
 
-            onChange={(e) => setFiltroGrado(e.target.value)}
+            onChange={(e) => { setFiltroGrado(e.target.value); setPagina(1); }}
 
             className="rounded-xl border bg-slate-50 px-3 py-2 text-xs"
 
@@ -1113,7 +1123,7 @@ export default function ViewEstudiantes({
 
             <tbody className="divide-y divide-slate-100 text-xs">
 
-              {estudiantesFiltrados.map((est) => (
+              {estudiantesPagina.map((est) => (
 
                 <tr key={est.id} className="hover:bg-slate-50">
 
@@ -1290,6 +1300,14 @@ export default function ViewEstudiantes({
       </div>
 
 
+
+      {estudiantesFiltrados.length > 0 && <nav aria-label="Paginación de estudiantes" className="flex flex-wrap items-center justify-between gap-2 rounded-xl border bg-white px-4 py-3 text-sm">
+        <span>Mostrando {desde + 1}–{desde + estudiantesPagina.length} de {estudiantesFiltrados.length} estudiantes</span>
+        {paginas > 1 && <div className="flex gap-2">
+          <button type="button" className="rounded-lg border px-3 py-1 disabled:opacity-40" disabled={paginaVisible === 1} onClick={() => setPagina(paginaVisible - 1)}>Anterior</button>
+          <button type="button" className="rounded-lg border px-3 py-1 disabled:opacity-40" disabled={paginaVisible === paginas} onClick={() => setPagina(paginaVisible + 1)}>Siguiente</button>
+        </div>}
+      </nav>}
 
       {/* REGISTRAR / EDITAR ESTUDIANTE */}
 

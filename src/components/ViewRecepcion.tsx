@@ -48,6 +48,7 @@ export default function ViewRecepcion({
 
   const {
 
+    soloLecturaDemo,
     cliente,
     recepciones,
 
@@ -100,7 +101,7 @@ export default function ViewRecepcion({
   const { seleccionado, errorPeriodos } = useConsultaAnual();
   const anioRecepcion = seleccionado?.estado === "Activo" ? seleccionado.id : null;
   const perfilVigente = idSesion && usuarioActivo.id === idSesion ? usuarioActivo : undefined;
-  const puedeRegistrar = !!anioRecepcion && (
+  const puedeRegistrar = !soloLecturaDemo && !!anioRecepcion && (
     alcance.global || (alcance.asignado && permiteRegistrarRecepcion(rol, perfilVigente, alcance.nivel ?? "", alcance.grado ?? ""))
   );
   const [consultaEstudiantes, setConsultaEstudiantes] = useState<{
@@ -110,7 +111,7 @@ export default function ViewRecepcion({
   } | null>(null);
 
   useEffect(() => {
-    if (!mostrarModalNuevaRecepcion || !anioRecepcion || errorPeriodos) return;
+    if (soloLecturaDemo || !mostrarModalNuevaRecepcion || !anioRecepcion || errorPeriodos) return;
 
     let vigente = true;
     setConsultaEstudiantes(null);
@@ -177,7 +178,7 @@ export default function ViewRecepcion({
     }
     void cargarEstudiantes(anioRecepcion);
     return () => { vigente = false; };
-  }, [cliente, anioRecepcion, errorPeriodos, mostrarModalNuevaRecepcion, matriculas]);
+  }, [cliente, anioRecepcion, errorPeriodos, mostrarModalNuevaRecepcion, matriculas, soloLecturaDemo]);
 
   const consultaActiva = consultaEstudiantes?.anioId === anioRecepcion && !errorPeriodos ? consultaEstudiantes : null;
   const estudiantesConRecepcion = new Set(recepciones.map(r => r.estudianteId));
@@ -1204,7 +1205,7 @@ export default function ViewRecepcion({
 
                 <div className="mt-4 px-3 py-1 bg-emerald-50 text-emerald-800 border border-emerald-100 font-bold inline-block rounded uppercase tracking-wider text-[10px]">
 
-                  Constancia de Recepción de Útiles Escolares - Año {configuracionColegio.anioEscolar}
+                  {soloLecturaDemo ? "Constancia ficticia · Sin validez institucional" : "Constancia de Recepción de Útiles Escolares"} - Año {configuracionColegio.anioEscolar}
 
                 </div>
 

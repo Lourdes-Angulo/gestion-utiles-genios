@@ -66,7 +66,7 @@ let cacheAnalisisIA: AnalisisCatalogo | null = null;
 
 export default function ViewPrediccion() {
   const graficosVistos = useRef(new Set<string>()).current;
-  const { utiles, movimientos } = useApp();
+  const { utiles, movimientos, soloLecturaDemo } = useApp();
 
   // Calcula las predicciones a partir de los útiles y sus movimientos de salida
   const predicciones = useMemo<PrediccionCalculada[]>(() => {
@@ -153,6 +153,7 @@ export default function ViewPrediccion() {
   const [errorIA, setErrorIA] = useState("");
 
   const handleAnalizarIA = async () => {
+    if (soloLecturaDemo) return;
     if (predicciones.length === 0) {
       setErrorIA("No hay útiles registrados para analizar.");
       return;
@@ -436,7 +437,9 @@ export default function ViewPrediccion() {
           </div>
           <button
             onClick={handleAnalizarIA}
-            disabled={analizandoIA}
+            aria-disabled={soloLecturaDemo}
+            title={soloLecturaDemo ? "Solo lectura en demostración" : undefined}
+            disabled={analizandoIA || soloLecturaDemo}
             className="flex items-center gap-2 bg-violet-600 hover:bg-violet-700 disabled:bg-violet-300 text-white font-bold text-xs px-4 py-2.5 rounded-xl transition-colors whitespace-nowrap"
           >
             <Sparkles className="w-4 h-4" />

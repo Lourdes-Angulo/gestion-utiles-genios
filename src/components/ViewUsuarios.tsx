@@ -193,7 +193,8 @@ async function invocarAccion(
 // COMPONENTE PRINCIPAL
 // ======================================================
 
-export default function ViewUsuarios() {
+export default function ViewUsuarios({ usuariosDemo }: { usuariosDemo?: PerfilUsuario[] }) {
+  const soloLectura = !!usuariosDemo;
   const [autorizado, setAutorizado] = useState(false);
   const [verificando, setVerificando] = useState(true);
   const [cargando, setCargando] = useState(false);
@@ -287,6 +288,7 @@ export default function ViewUsuarios() {
   // ======================================================
 
   const cargarUsuarios = useCallback(async () => {
+    if (usuariosDemo) { setUsuarios(usuariosDemo); return; }
     setCargando(true);
 
     try {
@@ -314,7 +316,7 @@ export default function ViewUsuarios() {
     } finally {
       setCargando(false);
     }
-  }, []);
+  }, [usuariosDemo]);
 
   // ======================================================
   // VERIFICAR ADMINISTRADOR
@@ -323,6 +325,10 @@ export default function ViewUsuarios() {
   useEffect(() => {
     let activo = true;
 
+    if (usuariosDemo) {
+      setAutorizado(true); setVerificando(false); void cargarUsuarios();
+      return;
+    }
     const verificar = async () => {
       try {
         const { data: auth, error: errorAuth } =
@@ -376,7 +382,7 @@ export default function ViewUsuarios() {
     return () => {
       activo = false;
     };
-  }, [cargarUsuarios]);
+  }, [cargarUsuarios, usuariosDemo]);
 
   // ======================================================
   // CARGAR FOTOGRAFÍAS DESDE SUPABASE STORAGE
@@ -386,7 +392,7 @@ export default function ViewUsuarios() {
     let activo = true;
 
     const cargarFotografias = async () => {
-      if (!autorizado) {
+      if (soloLectura || !autorizado) {
         setFotosUsuarios({});
         return;
       }
@@ -942,14 +948,14 @@ export default function ViewUsuarios() {
                 Actualizar
               </button>
 
-              <button
+              {!soloLectura && <button
                 type="button"
                 onClick={abrirNuevo}
                 className="flex items-center gap-2 rounded-xl bg-emerald-600 px-4 py-2 text-sm font-semibold text-white"
               >
                 <UserPlus size={17} />
                 Nuevo usuario
-              </button>
+              </button>}
             </div>
           )}
         </div>
@@ -1188,7 +1194,7 @@ export default function ViewUsuarios() {
 
                           {/* ACCIONES */}
                           <td className="p-3">
-                            {usuario.rol !==
+                            {!soloLectura && usuario.rol !==
                               "Administrador" && (
                               <div className="flex flex-wrap gap-2">
 

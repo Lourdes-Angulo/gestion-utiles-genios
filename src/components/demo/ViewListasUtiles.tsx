@@ -177,6 +177,7 @@ export default function ViewListasUtiles() {
 
 
   const { rol, nivelAsignado, aulaAsignada } = useRolInstitucional();
+  const [filtroGrado, setFiltroGrado] = useState("");
   const [filtroNivel, setFiltroNivel] = useState<"" | "Inicial" | "Primaria">("");
 
   const [listaSeleccionada, setListaSeleccionada] = useState<ListaUtil | null>(listas[0] || null);
@@ -346,6 +347,8 @@ export default function ViewListasUtiles() {
 
 
   const listasFiltradas = listas.filter(l =>
+    String(l.anioEscolar) === configuracionColegio.anioEscolar &&
+    (!filtroGrado || l.grado === filtroGrado) &&
     (filtroNivel === "" || l.nivel === filtroNivel) &&
     (rol !== "Profesora" || (l.nivel === nivelAsignado && l.grado === aulaAsignada)) &&
     (rol !== "Auxiliar" || l.nivel === nivelAsignado)
@@ -399,7 +402,7 @@ export default function ViewListasUtiles() {
               <span className="text-xs font-bold text-slate-400">Nivel:</span>
               <select
                 value={filtroNivel}
-                onChange={(e) => setFiltroNivel(e.target.value as "" | "Inicial" | "Primaria")}
+                onChange={(e) => { setFiltroNivel(e.target.value as "" | "Inicial" | "Primaria"); setFiltroGrado(""); }}
                 className="text-xs font-semibold text-slate-600 bg-transparent border-none focus:ring-0 cursor-pointer p-0 pr-6"
               >
                 <option value="">Todos los niveles</option>
@@ -407,6 +410,13 @@ export default function ViewListasUtiles() {
                 <option value="Primaria">Primaria</option>
               </select>
             </div>
+            <label className="text-xs font-semibold">Grado
+              <select className="ml-2 rounded border p-1" value={filtroGrado} onChange={e => setFiltroGrado(e.target.value)}>
+                <option value="">Todos</option>
+                {[...new Set(listas.filter(l => String(l.anioEscolar) === configuracionColegio.anioEscolar && (!filtroNivel || l.nivel === filtroNivel)).map(l => l.grado))]
+                  .map(grado => <option key={grado}>{grado}</option>)}
+              </select>
+            </label>
           </div>
         )}
 

@@ -3,8 +3,11 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useMemo } from "react";
+import { useEffect, useMemo, useRef } from "react";
+import { crearColaEntradas, medirGruposInicio } from "../lib/coordinacionGraficos";
 import { EntradaGrafico } from "./EntradaGrafico";
+import { resumirMovimientosInicio } from "../lib/movimientosInicio";
+import { estadoLecturasInicio } from "../lib/estadoLecturasInicio";
 import { useApp } from "../context/AppContext";
 import {
   GraduationCap,
@@ -35,16 +38,30 @@ import {
   Area
 } from "recharts";
 
+function EstadoGrafico({ mensaje, error = false }: { mensaje: string; error?: boolean }) {
+  return (
+    <div role={error ? "alert" : "status"}
+      className="flex h-full w-full items-center justify-center rounded-xl border border-dashed border-slate-200 bg-slate-50/70 px-4 text-center text-xs text-slate-600">
+      {mensaje}
+    </div>
+  );
+}
+
 interface ViewInicioProps {
   setVistaActiva: (vista: string) => void;
 }
 
 export default function ViewInicio({ setVistaActiva }: ViewInicioProps) {
-  const { estudiantes, utiles: productos, recepciones, alertas, movimientos, configuracionColegio, lecturasInicialesPendientes } = useApp();
+  const { estudiantes, utiles: productos, recepciones, alertas, movimientos, configuracionColegio, lecturasInicialesPendientes, fallosPorLectura, resumenMovimientosInicio, movimientosRecientesInicio, rolSesion, soloLecturaDemo } = useApp();
   const utiles = useMemo(() => productos.map(u => ({ ...u, stockActual: u.stockDisponible ?? u.stockActual })), [productos]);
 
   // 1. Calculate indicators
-  const cargando = (tabla: string) => lecturasInicialesPendientes.includes(tabla);
+  const estado = (...tablas: string[]) => estadoLecturasInicio(tablas, lecturasInicialesPendientes, fallosPorLectura);
+  const sinCifra = (tabla: string) => !estado(tabla).listo;
+  const avisoGrafico = (...tablas: string[]) => {
+    const lectura = estado(...tablas);
+    return <EstadoGrafico mensaje={lectura.error ?? "Consultando datos del gráfico…"} error={!!lectura.error} />;
+  };
   const totalEstudiantes = estudiantes.length;
   const totalUtiles = utiles.length;
   const stockDisponible = utiles.reduce((sum, u) => sum + u.stockActual, 0);
@@ -68,59 +85,43 @@ export default function ViewInicio({ setVistaActiva }: ViewInicioProps) {
     { name: "Sin Stock", value: utilesSinStock, color: "#ef4444" } // rose-500
   ], [stockNormal, utilesBajos, utilesSinStock]);
 
-  // ---- Datos reales para los gráficos (a partir de movimientos y útiles) ----
-  const { dataRecibidosPorMes, dataMayorConsumo, dataEvolucion } = useMemo(() => {
-    const NOMBRES_MES = ["Ene", "Feb", "Mar", "Abr", "May", "Jun", "Jul", "Ago", "Sep", "Oct", "Nov", "Dic"];
+  const fuenteGraficos = resumenMovimientosInicio === undefined ? "movimientos" : "resumenInicio";
+  const fuenteRecientes = movimientosRecientesInicio === undefined ? "movimientos" : "recientesInicio";
+  const recientes = movimientosRecientesInicio ?? movimientos.slice(0, 5);
+  const resumen = useMemo(() => resumenMovimientosInicio === undefined
+    ? resumirMovimientosInicio(movimientos) : resumenMovimientosInicio, [resumenMovimientosInicio, movimientos]);
+  const { dataRecibidosPorMes, dataEvolucion } = useMemo(() => {
+    const nombresMes = ["Ene", "Feb", "Mar", "Abr", "May", "Jun", "Jul", "Ago", "Sep", "Oct", "Nov", "Dic"];
     const ahora = new Date();
-    const meses6: { key: string; label: string }[] = [];
+    const porMes = new Map(resumen?.meses.map(m => [m.mes, m]));
+    const dataEvolucion = [];
     for (let i = 5; i >= 0; i--) {
       const d = new Date(ahora.getFullYear(), ahora.getMonth() - i, 1);
-      meses6.push({
-        key: `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`,
-        label: NOMBRES_MES[d.getMonth()]
-      });
+      const mes = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`;
+      dataEvolucion.push({ mes: nombresMes[d.getMonth()], entradas: porMes.get(mes)?.entradas ?? 0, salidas: porMes.get(mes)?.salidas ?? 0 });
     }
-    const sumaMes = (tipo: string, key: string) =>
-      movimientos
-        .filter(m => m.tipo === tipo && (m.fecha || "").substring(0, 7) === key)
-        .reduce((s, m) => s + m.cantidad, 0);
-
-    // Chart 2: Útiles recibidos por mes (entradas al almacén)
-    const dataRecibidosPorMes = meses6.map(mm => ({ mes: mm.label, cantidad: sumaMes("Entrada", mm.key) }));
-
-    // Chart 3: Productos con mayor consumo (salidas por útil, top 5)
-    const consumoPorUtil: { [nombre: string]: number } = {};
-    movimientos.filter(m => m.tipo === "Salida").forEach(m => {
-      consumoPorUtil[m.utilNombre] = (consumoPorUtil[m.utilNombre] || 0) + m.cantidad;
+    return { dataEvolucion, dataRecibidosPorMes: dataEvolucion.map(({ mes, entradas }) => ({ mes, cantidad: entradas })) };
+  }, [resumen]);
+  const dataMayorConsumo = resumen?.consumo ?? [];
+  const dataProyeccion = useMemo(() => {
+    const porUtil = new Map(resumen?.demanda.map(u => [u.id, u]));
+    return utiles.slice(0, 6).map(u => {
+      const salidas = porUtil.get(u.id);
+      return { name: u.nombre, actual: u.stockActual, proyectado: salidas?.meses ? Math.round(salidas.cantidad / salidas.meses) : 0 };
     });
-    const dataMayorConsumo = Object.entries(consumoPorUtil)
-      .map(([name, consumo]) => ({ name, consumo }))
-      .sort((a, b) => b.consumo - a.consumo)
-      .slice(0, 5);
-
-    // Chart 5: Evolución de Entradas y Salidas (por mes)
-    const dataEvolucion = meses6.map(mm => ({
-      mes: mm.label,
-      entradas: sumaMes("Entrada", mm.key),
-      salidas: sumaMes("Salida", mm.key)
-    }));
-    return { dataRecibidosPorMes, dataMayorConsumo, dataEvolucion };
-  }, [movimientos]);
-  // Chart 4: Proyección de Demanda (stock actual vs demanda estimada por útil)
-  const dataProyeccion = useMemo(() => utiles.slice(0, 6).map(u => {
-    const salidasU = movimientos.filter(m => m.tipo === "Salida" && m.utilId === u.id);
-    const porMesU: { [k: string]: number } = {};
-    salidasU.forEach(m => {
-      const k = (m.fecha || "").substring(0, 7);
-      porMesU[k] = (porMesU[k] || 0) + m.cantidad;
-    });
-    const mesesConDatos = Object.keys(porMesU).length;
-    const totalSal = salidasU.reduce((s, m) => s + m.cantidad, 0);
-    const proyectado = mesesConDatos > 0 ? Math.round(totalSal / mesesConDatos) : 0;
-    return { name: u.nombre, actual: u.stockActual, proyectado };
-  }), [utiles, movimientos]);
-  const stockListo = !cargando("utiles");
-  const movimientosListos = !cargando("movimientos");
+  }, [utiles, resumen]);
+  const graficosVistos = useRef(new Set<string>()).current;
+  const stockListo = estado("utiles").listo;
+  const movimientosListos = estado(fuenteGraficos).listo;
+  const coordinado = !soloLecturaDemo && (rolSesion === "Administrador" || rolSesion === "Secretaria");
+  const cola = useMemo(() => coordinado && typeof requestAnimationFrame !== "undefined"
+    ? crearColaEntradas() : undefined, [coordinado]);
+  const medirDisponibilidad = useMemo(medirGruposInicio, []);
+  useEffect(() => {
+    if (!coordinado) return;
+    if (stockListo) medirDisponibilidad("stock");
+    if (movimientosListos) medirDisponibilidad("movimientos");
+  }, [coordinado, stockListo, movimientosListos, medirDisponibilidad]);
 
   return (
     <div className="flex-1 overflow-y-auto p-8 space-y-8 bg-[#f0f4f8]">
@@ -136,7 +137,7 @@ export default function ViewInicio({ setVistaActiva }: ViewInicioProps) {
             </div>
           </div>
           <div className="mt-4">
-            <h3 className="text-2xl font-bold text-slate-800">{cargando("estudiantes") ? "—" : totalEstudiantes}</h3>
+            <h3 className="text-2xl font-bold text-slate-800">{sinCifra("estudiantes") ? "—" : totalEstudiantes}</h3>
             <p className="text-[10px] text-slate-400 font-medium mt-1">Estudiantes registrados</p>
           </div>
         </div>
@@ -150,7 +151,7 @@ export default function ViewInicio({ setVistaActiva }: ViewInicioProps) {
             </div>
           </div>
           <div className="mt-4">
-            <h3 className="text-2xl font-bold text-slate-800">{cargando("utiles") ? "—" : totalUtiles}</h3>
+            <h3 className="text-2xl font-bold text-slate-800">{sinCifra("utiles") ? "—" : totalUtiles}</h3>
             <p className="text-[10px] text-slate-400 font-medium mt-1">Materiales registrados</p>
           </div>
         </div>
@@ -164,7 +165,7 @@ export default function ViewInicio({ setVistaActiva }: ViewInicioProps) {
             </div>
           </div>
           <div className="mt-4">
-            <h3 className="text-2xl font-bold text-slate-800">{cargando("utiles") ? "—" : stockDisponible} u.</h3>
+            <h3 className="text-2xl font-bold text-slate-800">{sinCifra("utiles") ? "—" : stockDisponible} u.</h3>
             <div className="w-full bg-slate-100 h-1 rounded-full mt-2">
               <div className="bg-yellow-400 h-1 rounded-full transition-all duration-300" style={{ width: `${porcentajeStock}%` }}></div>
             </div>
@@ -180,7 +181,7 @@ export default function ViewInicio({ setVistaActiva }: ViewInicioProps) {
             </div>
           </div>
           <div className="mt-4">
-            <h3 className="text-2xl font-bold text-red-600">{cargando("utiles") ? "—" : totalStockBajo}</h3>
+            <h3 className="text-2xl font-bold text-red-600">{sinCifra("utiles") ? "—" : totalStockBajo}</h3>
             <p className="text-[10px] text-red-400 font-medium mt-1">Requieren pedido</p>
           </div>
         </div>
@@ -194,7 +195,7 @@ export default function ViewInicio({ setVistaActiva }: ViewInicioProps) {
             </div>
           </div>
           <div className="mt-4">
-            <h3 className="text-2xl font-bold text-slate-800">{cargando("recepciones") ? "—" : recepcionesPendientes}</h3>
+            <h3 className="text-2xl font-bold text-slate-800">{sinCifra("recepciones") ? "—" : recepcionesPendientes}</h3>
             <p className="text-[10px] text-slate-400 font-medium mt-1">Recepciones pendientes</p>
           </div>
         </div>
@@ -208,7 +209,7 @@ export default function ViewInicio({ setVistaActiva }: ViewInicioProps) {
             </div>
           </div>
           <div className="mt-4">
-            <h3 className="text-2xl font-bold text-orange-500">{cargando("alertas") ? "—" : alertasActivas}</h3>
+            <h3 className="text-2xl font-bold text-orange-500">{sinCifra("alertas") ? "—" : alertasActivas}</h3>
             <p className="text-[10px] text-orange-300 font-medium mt-1">Acción necesaria</p>
           </div>
         </div>
@@ -229,7 +230,7 @@ export default function ViewInicio({ setVistaActiva }: ViewInicioProps) {
           </div>
 
           <div className="h-60 flex items-center justify-center relative">
-            {stockListo ? <EntradaGrafico id="stock" direccion="suave" className="h-full w-full">
+            {stockListo ? totalUtiles === 0 ? <EstadoGrafico mensaje="No hay útiles para mostrar el estado del stock." /> : <EntradaGrafico id="stock" direccion="circular" historial={graficosVistos} cola={cola} className="h-full w-full">
               <ResponsiveContainer width="100%" height="100%">
                 <PieChart>
                   <Pie
@@ -252,13 +253,13 @@ export default function ViewInicio({ setVistaActiva }: ViewInicioProps) {
                   />
                 </PieChart>
               </ResponsiveContainer>
-            </EntradaGrafico> : <p role="status" className="p-3 text-xs text-slate-500">Consultando datos del gráfico…</p>}
+            </EntradaGrafico> : avisoGrafico("utiles")}
 
             {/* Center Summary Label */}
-            <div className="absolute flex flex-col items-center">
-              <span className="text-2xl font-black text-slate-800">{cargando("utiles") ? "—" : totalUtiles}</span>
+            {stockListo && totalUtiles > 0 && <div className="pointer-events-none absolute flex flex-col items-center">
+              <span className="text-2xl font-black text-slate-800">{sinCifra("utiles") ? "—" : totalUtiles}</span>
               <span className="text-[10px] text-slate-400 uppercase font-bold tracking-wider">Productos</span>
-            </div>
+            </div>}
           </div>
 
           {/* Legends */}
@@ -286,7 +287,7 @@ export default function ViewInicio({ setVistaActiva }: ViewInicioProps) {
           </div>
 
           <div className="h-68">
-            {movimientosListos ? <EntradaGrafico id="recibidos" direccion="vertical" className="h-full w-full">
+            {movimientosListos ? <EntradaGrafico id="recibidos" direccion="vertical" historial={graficosVistos} cola={cola} className="h-full w-full">
               <ResponsiveContainer width="100%" height="100%">
                 <BarChart data={dataRecibidosPorMes} margin={{ top: 10, right: 10, left: -20, bottom: 0 }}>
                   <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#f1f5f9" />
@@ -303,7 +304,7 @@ export default function ViewInicio({ setVistaActiva }: ViewInicioProps) {
                   </Bar>
                 </BarChart>
               </ResponsiveContainer>
-            </EntradaGrafico> : <p role="status" className="p-3 text-xs text-slate-500">Consultando datos del gráfico…</p>}
+            </EntradaGrafico> : avisoGrafico(fuenteGraficos)}
           </div>
         </div>
 
@@ -321,7 +322,7 @@ export default function ViewInicio({ setVistaActiva }: ViewInicioProps) {
             </div>
           </div>
           <div className="h-60">
-            {movimientosListos ? <EntradaGrafico id="consumo" direccion="horizontal" className="h-full w-full">
+            {movimientosListos ? dataMayorConsumo.length === 0 ? <EstadoGrafico mensaje="No hay salidas para calcular el mayor consumo." /> : <EntradaGrafico id="consumo" direccion="horizontal" historial={graficosVistos} cola={cola} className="h-full w-full">
               <ResponsiveContainer width="100%" height="100%">
                 <BarChart layout="vertical" data={dataMayorConsumo} margin={{ top: 10, right: 10, left: -10, bottom: 0 }}>
                   <CartesianGrid strokeDasharray="3 3" horizontal={false} stroke="#f1f5f9" />
@@ -331,7 +332,7 @@ export default function ViewInicio({ setVistaActiva }: ViewInicioProps) {
                   <Bar isAnimationActive={false} dataKey="consumo" fill="#34d399" radius={[0, 4, 4, 0]} />
                 </BarChart>
               </ResponsiveContainer>
-            </EntradaGrafico> : <p role="status" className="p-3 text-xs text-slate-500">Consultando datos del gráfico…</p>}
+            </EntradaGrafico> : avisoGrafico(fuenteGraficos)}
           </div>
         </div>
 
@@ -347,7 +348,7 @@ export default function ViewInicio({ setVistaActiva }: ViewInicioProps) {
             </div>
           </div>
           <div className="h-60">
-            {stockListo && movimientosListos ? <EntradaGrafico id="demanda" direccion="horizontal" className="h-full w-full">
+            {stockListo && movimientosListos ? dataProyeccion.length === 0 ? <EstadoGrafico mensaje="No hay útiles para proyectar la demanda." /> : <EntradaGrafico id="demanda" direccion="horizontal" historial={graficosVistos} cola={cola} className="h-full w-full">
               <ResponsiveContainer width="100%" height="100%">
                 <LineChart data={dataProyeccion} margin={{ top: 15, right: 15, left: -20, bottom: 0 }}>
                   <CartesianGrid strokeDasharray="3 3" stroke="#f1f5f9" />
@@ -359,7 +360,7 @@ export default function ViewInicio({ setVistaActiva }: ViewInicioProps) {
                   <Line isAnimationActive={false} type="monotone" dataKey="proyectado" name="Demanda Est." stroke="#3b82f6" strokeWidth={3} strokeDasharray="5 5" />
                 </LineChart>
               </ResponsiveContainer>
-            </EntradaGrafico> : <p role="status" className="p-3 text-xs text-slate-500">Consultando datos del gráfico…</p>}
+            </EntradaGrafico> : avisoGrafico("utiles", fuenteGraficos)}
           </div>
         </div>
 
@@ -372,7 +373,7 @@ export default function ViewInicio({ setVistaActiva }: ViewInicioProps) {
             </div>
           </div>
           <div className="h-60">
-            {movimientosListos ? <EntradaGrafico id="evolucion" direccion="horizontal" className="h-full w-full">
+            {movimientosListos ? <EntradaGrafico id="evolucion" direccion="horizontal" historial={graficosVistos} cola={cola} className="h-full w-full">
               <ResponsiveContainer width="100%" height="100%">
                 <AreaChart data={dataEvolucion} margin={{ top: 15, right: 15, left: -20, bottom: 0 }}>
                   <defs>
@@ -394,7 +395,7 @@ export default function ViewInicio({ setVistaActiva }: ViewInicioProps) {
                   <Area isAnimationActive={false} type="monotone" dataKey="salidas" name="Salidas" stroke="#f43f5e" fillOpacity={1} fill="url(#colorSalidas)" />
                 </AreaChart>
               </ResponsiveContainer>
-            </EntradaGrafico> : <p role="status" className="p-3 text-xs text-slate-500">Consultando datos del gráfico…</p>}
+            </EntradaGrafico> : avisoGrafico(fuenteGraficos)}
           </div>
         </div>
 
@@ -419,14 +420,14 @@ export default function ViewInicio({ setVistaActiva }: ViewInicioProps) {
           </div>
 
           <div className="flex-1 space-y-4">
-            {cargando("movimientos") && <p role="status" className="p-4 text-sm text-slate-600">Consultando movimientos…</p>}
-            {!cargando("movimientos") && movimientos.length === 0 && (
+            {sinCifra(fuenteRecientes) && avisoGrafico(fuenteRecientes)}
+            {estado(fuenteRecientes).listo && recientes.length === 0 && (
               <div className="text-[11px] text-slate-400 font-bold text-center py-6">
                 Aún no hay movimientos de inventario registrados.
               </div>
             )}
-            {movimientos.slice(0, 5).map((mov, i) => (
-              <div key={i} className="flex items-center justify-between p-3.5 bg-slate-50 rounded-2xl border border-slate-100 hover:bg-white transition-colors duration-200">
+            {recientes.map((mov) => (
+              <div key={mov.id} className="flex items-center justify-between p-3.5 bg-slate-50 rounded-2xl border border-slate-100 hover:bg-white transition-colors duration-200">
                 <div className="flex items-center gap-3.5">
                   <div className={`p-2 rounded-xl border ${mov.tipo === "Entrada"
                     ? "bg-emerald-50 text-emerald-700 border-emerald-100"

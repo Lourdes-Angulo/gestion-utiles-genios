@@ -3,7 +3,7 @@ import { useApp } from '../context/AppContext';
 import { operarAnio } from '../lib/aniosEscolares';
 
 export default function BajaInventario() {
-  const { cliente, utiles, aniosEscolares, usuarioActivo, recargarDatos } = useApp();
+  const { cliente, utiles, aniosEscolares, usuarioActivo, recargarDatos, soloLecturaDemo } = useApp();
   const [abierto, setAbierto] = useState(false);
   const [ocupado, setOcupado] = useState(false);
   const [error, setError] = useState('');
@@ -11,7 +11,7 @@ export default function BajaInventario() {
   const operacion = useRef(crypto.randomUUID());
   const evidenciaSubida = useRef<string | null>(null);
   const activo = aniosEscolares.find(a => a.estado === 'Activo');
-  if (usuarioActivo.rol !== 'Administrador' || !activo) return null;
+  if (soloLecturaDemo || usuarioActivo.rol !== 'Administrador' || !activo) return null;
 
   async function guardar(evento: FormEvent<HTMLFormElement>) {
     evento.preventDefault(); setError(''); setMensaje('');

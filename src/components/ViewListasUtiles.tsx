@@ -192,7 +192,8 @@ export default function ViewListasUtiles() {
     const periodo = aniosEscolares.find(a => String(a.anio) === anio);
     if (periodo) seleccionar(periodo.id);
   };
-  const soloLectura = !!seleccionado && seleccionado.estado !== "Activo";
+  const { soloLecturaDemo } = useApp();
+  const soloLectura = soloLecturaDemo || !!seleccionado && seleccionado.estado !== "Activo";
   const listasFiltradas = listasDelAlcance(listas, anioConsulta, rol, alcance, filtroNivel);
   const [listaSeleccionadaId, setListaSeleccionadaId] = useState<string | null>(null);
   const listaSeleccionada = listasFiltradas.find(l => l.id === listaSeleccionadaId) ?? listasFiltradas[0];
@@ -583,7 +584,7 @@ export default function ViewListasUtiles() {
 
                     <span className="px-2 py-0.5 text-[10px] font-bold uppercase bg-emerald-100 text-emerald-800 rounded">
 
-                      Listado oficial
+                      {soloLecturaDemo ? "Listado ficticio" : "Listado oficial"}
 
                     </span>
 

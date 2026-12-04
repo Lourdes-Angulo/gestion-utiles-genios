@@ -127,7 +127,7 @@ export default function ViewPrediccion() {
   const [resultadoIA, setResultadoIA] = useState<AnalisisIA | null>(cacheAnalisisIA);
   const [errorIA, setErrorIA] = useState("");
   const handleAnalizarIA = async () => {
- window.alert("No tienes permiso para realizar esta acción. Cuenta ING-0001 de solo lectura.");
+ window.alert("No tienes permiso para realizar esta acción. Cuenta de evaluación de solo lectura.");
  return;
     if (predicciones.length === 0) {
       setErrorIA("No hay útiles registrados para analizar.");

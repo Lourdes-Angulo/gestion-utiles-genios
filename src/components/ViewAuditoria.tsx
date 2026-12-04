@@ -1,3 +1,5 @@
+import { useApp } from '../context/AppContext';
+import HistorialAccesos from './HistorialAccesos';
 
 import { useCallback, useEffect, useMemo, useState } from "react";
 import {
@@ -113,7 +115,24 @@ function transformarRegistro(
   };
 }
 
-export default function ViewAuditoria() {
+export default function ViewAuditoria({ actividadesDemo }: { actividadesDemo?: readonly RegistroAuditoria[] }) {
+  const { rolSesion } = useApp();
+  const [pestana, setPestana] = useState<"actividades" | "accesos">("actividades");
+  if (rolSesion !== "Administrador" && rolSesion !== "Directora") return null;
+  const actividades = rolSesion === "Administrador" && pestana === "actividades";
+  return <div className="flex min-h-0 flex-1 flex-col overflow-auto bg-slate-50">
+    <header className="mx-auto w-full max-w-7xl space-y-3 p-6">
+      <div><h1 className="text-2xl font-bold text-slate-800">Auditoría</h1><p className="text-sm text-slate-600">{actividadesDemo ? "Actividades de demostración." : "Registro de actividades y accesos institucionales."}</p></div>
+      <nav aria-label="Secciones de auditoría" className="flex gap-2">
+        {rolSesion === "Administrador" && <button className="rounded-lg border px-3 py-2 aria-pressed:bg-emerald-50" aria-pressed={actividades} onClick={() => setPestana("actividades")}>Actividades</button>}
+        {!actividadesDemo && <button className="rounded-lg border px-3 py-2 aria-pressed:bg-emerald-50" aria-pressed={!actividades} onClick={() => setPestana("accesos")}>Accesos al sistema</button>}
+      </nav>
+    </header>
+    {(actividades || actividadesDemo) ? <ActividadesAuditoria ejemplos={actividadesDemo} /> : <div className="mx-auto w-full max-w-7xl px-6 pb-6"><HistorialAccesos /></div>}
+  </div>;
+}
+
+function ActividadesAuditoria({ ejemplos }: { ejemplos?: readonly RegistroAuditoria[] }) {
   const [registros, setRegistros] = useState<RegistroAuditoria[]>([]);
   const [busqueda, setBusqueda] = useState("");
   const [accion, setAccion] = useState("Todas");
@@ -122,6 +141,10 @@ export default function ViewAuditoria() {
   const [autorizado, setAutorizado] = useState(false);
 
   const cargarAuditoria = useCallback(async () => {
+    if (ejemplos) {
+      setRegistros([...ejemplos]); setAutorizado(true); setCargando(false);
+      return;
+    }
     setCargando(true);
     setError("");
     setAutorizado(false);
@@ -221,7 +244,7 @@ export default function ViewAuditoria() {
     } finally {
       setCargando(false);
     }
-  }, []);
+  }, [ejemplos]);
 
   useEffect(() => {
     void cargarAuditoria();
@@ -289,7 +312,7 @@ export default function ViewAuditoria() {
     const enlace = document.createElement("a");
 
     enlace.href = url;
-    enlace.download = "auditoria_SIGUE.csv";
+    enlace.download = ejemplos ? "auditoria_SIGUE_demostracion.csv" : "auditoria_SIGUE.csv";
     document.body.appendChild(enlace);
     enlace.click();
     enlace.remove();
@@ -331,8 +354,8 @@ export default function ViewAuditoria() {
             </h1>
 
             <p className="mt-1 text-sm text-slate-500">
-              Registro de actividades almacenadas en Supabase.
-              Se muestran hasta 100 eventos recientes.
+              {ejemplos ? "Registro de actividades ficticias para demostración"
+                : "Registro de actividades almacenadas en Supabase. Se muestran hasta 100 eventos recientes."}
             </p>
           </div>
 

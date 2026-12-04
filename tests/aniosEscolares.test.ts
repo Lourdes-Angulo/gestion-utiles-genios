@@ -58,7 +58,7 @@ const migracionMateriales = '20261201_02_alcance_materiales.sql';
 async function prepararBase(aplicarMateriales = true) {
   const db = new PGlite();
   await db.exec(`
-    create role anon; create role authenticated; create role authenticator;
+    create role anon; create role authenticated; create role authenticator login noinherit; create role service_role bypassrls;
     create schema auth; create schema storage;
     create function auth.jwt() returns jsonb language sql stable as $$ select coalesce(nullif(current_setting('request.jwt.claims',true),''),'{}')::jsonb $$;
     grant usage on schema auth to authenticated;
@@ -1259,6 +1259,130 @@ test('Las lecturas paginadas pueden completarse por separado y conservan los err
   assert.equal(rangos.length, 3);
 });
 
+test('Inicio usa una RPC o solo el año activo con cursor y respeta errores del servidor', async () => {
+  const { leerResumenMovimientosInicio, resumirMovimientosInicio } = await import('../src/lib/movimientosInicio.ts');
+  const filas = Array.from({ length: 251 }, (_, n) => ({
+    id: String(n).padStart(4, '0'), tipo: 'Salida' as const, utilId:'u1', utilNombre:'Cuadernos',
+    cantidad: 1, fecha:'2026-05-01',
+  }));
+  const resumen = resumirMovimientosInicio(filas);
+  let code = '';
+  let lecturas = 0;
+  const cursores: string[] = [];
+  const cliente = {
+    rpc(nombre: string, args: { p_anio_id: string }) {
+      assert.equal(nombre,'sigue_resumen_movimientos_inicio');
+      assert.equal(args.p_anio_id,'activo');
+      return { abortSignal: async () => code ? { error:{ code, message:'Fallo' } } : { data:resumen,error:null } };
+    },
+    from(tabla: string) {
+      assert.equal(tabla,'movimientos');
+      const consulta = {
+        select(columnas: string) {
+          assert.equal(columnas,'id,tipo,utilId,utilNombre,cantidad,fecha');
+          return consulta;
+        },
+        eq(campo: string, id: string) { assert.deepEqual([campo,id],['anio_id','activo']); return consulta; },
+        order(campo: string) { assert.equal(campo,'id'); return consulta; },
+        limit(n: number) { assert.equal(n,250); return consulta; },
+        gt(campo: string, id: string) { assert.equal(campo,'id'); cursores.push(id); return consulta; },
+        async abortSignal() { return { data:lecturas++ === 0 ? filas.slice(0,250) : filas.slice(250), error:null }; },
+      };
+      return consulta;
+    },
+  } as unknown as Parameters<typeof leerResumenMovimientosInicio>[0];
+  const signal = new AbortController().signal;
+  assert.deepEqual((await leerResumenMovimientosInicio(cliente,'activo',signal)).data,resumen);
+  assert.equal(lecturas,0);
+  code='57014';
+  assert.equal((await leerResumenMovimientosInicio(cliente,'activo',signal)).error?.code,'57014');
+  assert.equal(lecturas,0);
+  code='PGRST202';
+  assert.deepEqual((await leerResumenMovimientosInicio(cliente,'activo',signal)).data,resumen);
+  assert.deepEqual(cursores,['0249']);
+  assert.equal(lecturas,2);
+});
+
+test('El resumen SQL de Inicio excluye el historial y conserva RLS y reversión', async t => {
+  const { resumirMovimientosInicio } = await import('../src/lib/movimientosInicio.ts');
+  const db = await prepararBase();
+  t.after(() => db.close());
+  await identidad(db, adminSub);
+  const actual = (await operar(db,'crear',{ anio:2026,fecha_inicio:'2026-03-01',fecha_fin:'2026-12-20' })).id!;
+  const anterior = (await operar(db,'crear',{ anio:2025,fecha_inicio:'2025-03-01',fecha_fin:'2025-12-20' })).id!;
+  await db.exec('reset role');
+  await db.exec(`
+    CREATE ROLE sigue_demo NOLOGIN NOINHERIT;
+    ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT EXECUTE ON FUNCTIONS TO sigue_demo;
+    ALTER TABLE public.movimientos ENABLE ROW LEVEL SECURITY;
+    CREATE POLICY prueba_movimientos_inicio ON public.movimientos FOR SELECT TO authenticated USING (id <> 'm-oculto');
+    UPDATE public.anios_escolares SET estado='Activo' WHERE id='${anterior}';
+    INSERT INTO public.movimientos(id,anio_id,tipo,"utilId","utilNombre",cantidad,fecha)
+      SELECT 'h-'||n,'${anterior}','Salida','u1','Cuadernos',1,'2025-12-01' FROM generate_series(1,1500) n;
+    UPDATE public.anios_escolares SET estado='Cerrado',cerrado_en=now(),cerrado_por='admin' WHERE id='${anterior}';
+    UPDATE public.anios_escolares SET estado='Activo' WHERE id='${actual}';
+    INSERT INTO public.movimientos(id,anio_id,tipo,"utilId","utilNombre",cantidad,fecha)
+      SELECT 'm-'||n,'${actual}',CASE WHEN n%2=0 THEN 'Entrada' ELSE 'Salida' END,
+        'u1','Cuadernos',1,CASE WHEN n%3=0 THEN '2026-03-01' ELSE '2026-04-01' END
+      FROM generate_series(1,500) n;
+    INSERT INTO public.movimientos(id,anio_id,tipo,"utilId","utilNombre",cantidad,fecha)
+      VALUES ('m-oculto','${actual}','Salida','u1','Cuadernos',1000,'2026-04-01'),
+             ('m-tie-z','${actual}','Salida','u1','Zeta',1,'2026-05-01'),
+             ('m-tie-a','${actual}','Salida','u1','Alfa',1,'2026-03-01');
+  `);
+  const leer = (archivo: string) => readFile(new URL('../supabase/' + archivo, import.meta.url), 'utf8');
+  const migracion = await leer('migrations/20261204_03_resumen_movimientos_inicio.sql');
+  await db.exec(migracion);
+  await db.exec(await leer('verificar_20261204_03_resumen_movimientos_inicio.sql'));
+  assert.equal(await escalar(db,"select has_function_privilege('sigue_demo','public.sigue_resumen_movimientos_inicio(uuid)','EXECUTE')"),false);
+  let bytesDetalle = 0;
+  let bytesResumen = 0;
+  await identidad(db,adminSub);
+  const mediciones = async (consulta: () => Promise<unknown>) => {
+    await consulta();
+    const muestras = [];
+    for (let i=0;i<3;i++) {
+      const inicio=performance.now();
+      await consulta();
+      muestras.push(performance.now()-inicio);
+    }
+    return muestras.sort((a,b) => a-b)[1];
+  };
+  const anteriorMs = await mediciones(async () => {
+    for (let offset=0;;offset+=250) {
+      const pagina = await db.query(`select * from public.movimientos order by fecha desc,id limit 250 offset ${offset}`);
+      if (pagina.rows.length < 250) break;
+    }
+  });
+  const resumenMs = await mediciones(() => escalar(db,`select public.sigue_resumen_movimientos_inicio('${actual}')`));
+  for (const sujeto of [adminSub, secretariaSub, directoraSub]) {
+    await identidad(db,sujeto);
+    const rpc = await escalar(db,`select public.sigue_resumen_movimientos_inicio('${actual}')`);
+    const registros = (await db.query<Parameters<typeof resumirMovimientosInicio>[0][number]>(
+      `select id,tipo,"utilId","utilNombre",cantidad,fecha from public.movimientos where anio_id='${actual}' order by fecha,id`)).rows;
+    assert.equal(registros.length,502);
+    const esperado = resumirMovimientosInicio(registros);
+    assert.deepEqual(rpc,esperado);
+    assert.deepEqual(esperado.consumo.map(fila => fila.name), ['Cuadernos','Zeta','Alfa']);
+    assert.equal(await escalar(db,`select public.sigue_resumen_movimientos_inicio('${anterior}')`),null);
+    bytesDetalle = Buffer.byteLength(JSON.stringify((await db.query('select * from public.movimientos order by fecha desc,id')).rows));
+    bytesResumen = Buffer.byteLength(JSON.stringify(rpc));
+  }
+  for (const sujeto of ['user_docente','user_auxiliar','desconocido']) {
+    await identidad(db,sujeto);
+    assert.equal(await escalar(db,`select public.sigue_resumen_movimientos_inicio('${actual}')`),null);
+  }
+  await db.exec('reset role; set role anon');
+  await assert.rejects(db.query(`select public.sigue_resumen_movimientos_inicio('${actual}')`),/permission denied/);
+  await db.exec('reset role');
+  const datosAntes = await escalar(db,'select count(*)::int from public.movimientos');
+  await db.exec(await leer('reversion_20261204_03_resumen_movimientos_inicio.sql'));
+  assert.equal(await escalar(db,"select to_regprocedure('public.sigue_resumen_movimientos_inicio(uuid)')"),null);
+  assert.equal(await escalar(db,'select count(*)::int from public.movimientos'),datosAntes);
+  await db.exec(migracion);
+  t.diagnostic(`Payload JSON sintético, historial ${bytesDetalle} bytes frente a resumen ${bytesResumen} bytes; mediana de 3: ${anteriorMs.toFixed(1)} → ${resumenMs.toFixed(1)} ms`);
+});
+
 test('La optimización RLS conserva filas por rol y consulta listas como conjunto', async t => {
   const db = await prepararBase();
   t.after(() => db.close());
@@ -1373,6 +1497,86 @@ test('La optimización RLS conserva filas por rol y consulta listas como conjunt
   await db.exec(aplicar);
   assert.deepEqual(await estado(), optimizado);
   assert.deepEqual(await alcance(), antes);
+  await identidad(db, adminSub);
+  await db.exec('reset role');
+  await db.exec(`
+    insert into public.asignaciones_personal_anuales(anio_id,usuario_id,nivel,grado,responsable)
+      values ('${anterior}','auxiliar','Inicial','5 años','admin');
+    insert into public.estudiantes(id,codigo,nombres,nivel,grado,estado)
+      select 'p-est-'||n,'PRUEBA-'||n,'Prueba',
+        case when n%2=0 then 'Inicial' else 'Primaria' end,
+        case when n%2=0 then '3 años' else '1er Grado' end,'Activo'
+      from generate_series(1,600) n;
+    analyze public.matriculas;
+    analyze public.estudiantes;
+  `);
+  const baseAuxiliar = await estado();
+  const alcanceBaseAuxiliar = await alcance();
+  const definicionFicha = () => escalar(db, "select pg_get_functiondef('public.sigue_puede_leer_ficha_actual(text,text,text)'::regprocedure)");
+  const fichaAnterior = await definicionFicha();
+  const casosFicha = async () => {
+    const resultados = [];
+    for (const sujeto of sujetos) {
+      await identidad(db, sujeto);
+      resultados.push((await db.query(`
+        select public.sigue_puede_leer_ficha_actual('e1','Primaria','1er Grado') as matricula_prioritaria,
+               public.sigue_puede_leer_ficha_actual('e4','Inicial','4 años') as respaldo,
+               public.sigue_puede_leer_ficha_actual('inexistente',null,null) as sin_nivel
+      `)).rows);
+    }
+    return resultados;
+  };
+  const fichasAntes = await casosFicha();
+  async function medirAuxiliar(tabla: string) {
+    await identidad(db, 'user_auxiliar');
+    const sql = `select * from public.${tabla} order by id limit 250`;
+    await db.query(sql);
+    const muestras = [];
+    for (let i=0;i<3;i++) {
+      const inicio=performance.now();
+      await db.query(sql);
+      muestras.push(performance.now()-inicio);
+    }
+    return muestras.sort((a,b) => a-b)[1];
+  }
+  const tiemposAntes = [await medirAuxiliar('estudiantes'),await medirAuxiliar('matriculas')];
+  await db.exec('reset role');
+  const parche = await version('migrations/20261204_02_optimizar_lecturas_auxiliar.sql');
+  await db.exec(parche);
+  const verificacionAux = (await db.exec(await version('verificar_20261204_02_optimizar_lecturas_auxiliar.sql'))).flatMap(r => r.rows);
+  assert.equal(verificacionAux.filter(fila => fila.rls_activa && fila.lectura_esperada).length,2);
+  assert.deepEqual(await alcance(),alcanceBaseAuxiliar);
+  assert.deepEqual(await casosFicha(),fichasAntes);
+  await identidad(db, 'user_auxiliar');
+  assert.equal(await escalar(db, "select count(*)::int from public.matriculas where estudiante_id='e3'"),1);
+  assert.equal(await escalar(db, "select count(*)::int from public.matriculas where nivel='Primaria'"),0);
+  const planAuxiliar = JSON.stringify(await db.query('explain (verbose, format json) select * from public.matriculas order by id limit 250'));
+  assert.match(planAuxiliar, /hashed SubPlan|hashed Subplan|hashed SubPlan/i);
+  const tiemposDespues = [await medirAuxiliar('estudiantes'),await medirAuxiliar('matriculas')];
+  assert.deepEqual((await estado()).datos,baseAuxiliar.datos);
+  await db.exec(await version('reversion_20261204_02_optimizar_lecturas_auxiliar.sql'));
+  assert.deepEqual(await estado(),baseAuxiliar);
+  assert.equal(await definicionFicha(),fichaAnterior);
+  assert.deepEqual(await alcance(),alcanceBaseAuxiliar);
+  await db.exec('reset role');
+  await db.exec(parche);
+  assert.deepEqual(await alcance(),alcanceBaseAuxiliar);
+  await identidad(db,'user_auxiliar');
+  assert.equal(await escalar(db,"select public.sigue_puede_leer_lista_materiales('2026','Inicial',NULL::text)"),true);
+  assert.equal(await escalar(db,"select public.sigue_puede_leer_lista_materiales('2026','Primaria',NULL::text)"),false);
+  await identidad(db,'user_docente');
+  assert.equal(await escalar(db,"select public.sigue_puede_leer_lista_materiales('2026','Inicial',NULL::text)"),false);
+  await identidad(db,'user_sin_anual');
+  assert.equal(await escalar(db,"select public.sigue_puede_leer_lista_materiales('2025','Inicial','5 años')"),false);
+  await identidad(db,adminSub);
+  await db.exec('reset role');
+  await db.query(`insert into public.asignaciones_personal_anuales(anio_id,usuario_id,nivel,grado,responsable)
+    values ($1,'auxiliar','Primaria','1er Grado','admin')`,[activo]);
+  await identidad(db,'user_auxiliar');
+  assert.equal(await escalar(db,"select public.sigue_puede_leer_ficha_actual('e4','Inicial','4 años')"),false);
+  assert.equal(await escalar(db,"select public.sigue_puede_leer_lista_materiales('2025','Inicial',NULL::text)"),true);
+  assert.equal(await escalar(db,"select public.sigue_puede_leer_lista_materiales('2026','Primaria',NULL::text)"),true);
+  t.diagnostic(`Auxiliar PGlite, mediana de 3, Estudiantes ${tiemposAntes[0].toFixed(1)} → ${tiemposDespues[0].toFixed(1)} ms, Matrículas ${tiemposAntes[1].toFixed(1)} → ${tiemposDespues[1].toFixed(1)} ms`);
   t.diagnostic(`Catálogo PGlite, 300 útiles sintéticos, mediana de 3: ${msAntes.toFixed(1)} ms antes; ${msDespues.toFixed(1)} ms después`);
 });
 
@@ -1383,6 +1587,9 @@ test('Inicio monta cada gráfico cuando llegan sus datos y delega la entrada al 
     compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX, target: ts.ScriptTarget.ES2022 },
   });
   const exports = { default: undefined as unknown as ComponentType<{ setVistaActiva: (vista: string) => void }> };
+  const estados = await import('../src/lib/estadoLecturasInicio.ts');
+  let fallos: Record<string, string> = {};
+  let conDatos = true;
   let pendiente = ['utiles', 'movimientos'];
   const entradas: string[] = [];
   const nombres = ['ResponsiveContainer','PieChart','Pie','Cell','BarChart','Bar','XAxis','YAxis','CartesianGrid',
@@ -1394,14 +1601,19 @@ test('Inicio monta cada gráfico cuando llegan sus datos y delega la entrada al 
     return createElement(nombre === 'AreaChart' ? 'svg' : 'div', null, props.children);
   }]));
   const mocks: Record<string, unknown> = {
+    '../lib/coordinacionGraficos': await import('../src/lib/coordinacionGraficos.ts'),
+    '../lib/movimientosInicio': await import('../src/lib/movimientosInicio.ts'),
     recharts: graficos,
+    '../lib/estadoLecturasInicio': estados,
     './EntradaGrafico': { EntradaGrafico: ({ id, children }: { id: string; children: React.ReactNode }) => {
       entradas.push(id);
       return children;
     } },
     '../context/AppContext': { useApp: () => ({
-      estudiantes: [], utiles: [], recepciones: [], alertas: [], movimientos: [],
-      configuracionColegio: {}, lecturasInicialesPendientes: pendiente,
+      estudiantes: [], utiles: conDatos ? [{ id: 'u1', nombre: 'Cuaderno', stockActual: 2, stockMinimo: 1 }] : [],
+      recepciones: [], alertas: [], movimientos: conDatos
+        ? [{ id:'m1', tipo:'Salida', utilId:'u1', utilNombre:'Cuaderno', cantidad:1, fecha:'2026-04-01' }] : [],
+      configuracionColegio: {}, lecturasInicialesPendientes: pendiente, fallosPorLectura: fallos,
     }) },
   };
   new Function('exports','require',outputText)(exports, (id: string) => id in mocks ? mocks[id] : require(id));
@@ -1415,4 +1627,378 @@ test('Inicio monta cada gráfico cuando llegan sus datos y delega la entrada al 
   assert.deepEqual(render(), ['stock']);
   pendiente = [];
   assert.deepEqual(render(), ['stock','recibidos','consumo','demanda','evolucion']);
+  for (const rol of ['Administrador', 'Secretaria']) {
+    fallos = { movimientos: rol + ' [57014]' };
+    assert.deepEqual(render(), ['stock']);
+    fallos = { utiles: rol + ' [57014]' };
+    assert.deepEqual(render(), ['recibidos','consumo','evolucion']);
+  }
+  fallos = {};
+  conDatos = false;
+  assert.deepEqual(render(), ['recibidos','evolucion']);
+});
+
+test('Inicio de Profesora y Auxiliar muestra matrícula y listas antes de completar recepciones y fichas', async () => {
+  const require = createRequire(import.meta.url);
+  const fuente = await readFile(new URL('../src/components/ViewInicioPersonal.tsx', import.meta.url), 'utf8');
+  const { outputText } = ts.transpileModule(fuente, {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX },
+  });
+  const exportados = { default: undefined as unknown as ComponentType<{ rol: 'Profesora' | 'Auxiliar'; setVistaActiva: () => void }> };
+  const estados = await import('../src/lib/estadoLecturasInicio.ts');
+  const alcanceMateriales = await import('../src/lib/alcanceMateriales.ts');
+  const seleccionado = { id: '2026', anio: 2026, estado: 'Activo' };
+  let pendientes = ['matriculas', 'recepciones', 'estudiantes'];
+  let fallos: Record<string, string> = {};
+  let filas: { estudianteId: string; estudiante: string; grado: string; estado: string }[] = [];
+  const matriculas = [
+    { anio_id:'2026', nivel:'Inicial', grado:'3 años' },
+    { anio_id:'2026', nivel:'Inicial', grado:'4 años' },
+    { anio_id:'2026', nivel:'Primaria', grado:'1er Grado' },
+    { anio_id:'antiguo', nivel:'Inicial', grado:'3 años' },
+  ];
+  const mocks: Record<string, unknown> = {
+    './EntradaGrafico': { EntradaGrafico: ({ direccion, children }: { direccion?: string; children: React.ReactNode }) =>
+      createElement('div', { 'data-direccion': direccion }, children) },
+    '../lib/estadoLecturasInicio': estados,
+    '../lib/alcanceMateriales': alcanceMateriales,
+    '../context/AppContext': { useApp: () => ({
+      estudiantes: [], matriculas, usuarioActivo: { nombre: 'Prueba' },
+      lecturasInicialesPendientes: pendientes, fallosPorLectura: fallos,
+    }) },
+    '../lib/useAlcanceRecepciones': { useAlcanceRecepciones: (progresivo: boolean) => {
+      assert.equal(progresivo, true);
+      return { alcance: { asignado: true, nivel: 'Inicial', grado: '3 años' }, seleccionado, filas,
+        listasDelPeriodo: [{ items: [{ utilId: 'u1' }], nivel: 'Inicial', grado: '3 años' }] };
+    } },
+  };
+  new Function('exports','require',outputText)(exportados, (id: string) => mocks[id] ?? require(id));
+  for (const rol of ['Profesora','Auxiliar'] as const) {
+    const render = () => renderToStaticMarkup(createElement(exportados.default, { rol, setVistaActiva: () => {} }));
+    pendientes = ['matriculas','recepciones','estudiantes'];
+    fallos = {};
+    filas = [];
+    assert.match(render(), /Hola, Prueba/);
+    assert.match(render(), /1 listas · 1 útiles asociados/);
+    assert.doesNotMatch(render(), /data-direccion="circular"/);
+    pendientes = ['recepciones','estudiantes'];
+    assert.match(render(), new RegExp(rol === 'Profesora' ? '· 1 estudiantes' : '· 2 estudiantes'));
+    fallos = { recepciones:'Recepciones [57014]' };
+    assert.match(render(), /Recepciones \[57014\]/);
+    assert.doesNotMatch(render(), /data-direccion="circular"/);
+    fallos = {};
+    pendientes = ['estudiantes'];
+    filas = [{ estudianteId:'e1', estudiante:'Alumno ficticio', grado:'3 años', estado:'Completo' }];
+    const grafico = render();
+    assert.match(grafico, /data-direccion="circular"/);
+    assert.match(grafico, /conic-gradient/);
+    assert.doesNotMatch(grafico, /Alumno ficticio/);
+    pendientes = [];
+    assert.match(render(), /Alumno ficticio/);
+  }
+});
+
+test('Inicio coordina las entradas visibles en un fotograma sin esperar un gráfico tardío', async () => {
+  const { crearColaEntradas } = await import('../src/lib/coordinacionGraficos.ts');
+  const cuadros = new Map<number, FrameRequestCallback>();
+  let contador = 0;
+  let reloj = 0;
+  const cola = crearColaEntradas(callback => {
+    cuadros.set(++contador, callback);
+    return contador;
+  }, id => { cuadros.delete(id); });
+  const entradas: [string, number][] = [];
+  const avanzar = (ms: number) => {
+    reloj = ms;
+    const pendientes = [...cuadros.values()];
+    cuadros.clear();
+    pendientes.forEach(pendiente => pendiente(ms));
+  };
+  cola(() => entradas.push(['stock', reloj]));
+  cola(() => entradas.push(['recibidos', reloj]));
+  cola(() => entradas.push(['evolución', reloj]));
+  assert.equal(cuadros.size, 1);
+  avanzar(16);
+  assert.deepEqual(entradas, [['stock',16],['recibidos',16],['evolución',16]]);
+  cola(() => entradas.push(['proyección', reloj]));
+  avanzar(96);
+  assert.deepEqual(entradas.at(-1), ['proyección',96]);
+  const cancelar = cola(() => assert.fail('El gráfico desmontado no debe animarse'));
+  cancelar();
+  assert.equal(cuadros.size, 0);
+});
+
+test('EntradaGrafico anima la superficie visible una vez durante 620 ms', async () => {
+  const require = createRequire(import.meta.url);
+  const codigo = await readFile(new URL('../src/components/EntradaGrafico.tsx', import.meta.url), 'utf8');
+  const { outputText } = ts.transpileModule(codigo, {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX },
+  });
+  const exportados = { EntradaGrafico: undefined as unknown as (props: {
+    id: string; children: null; direccion?: string; svg?: boolean; historial: Set<string>;
+  }) => unknown };
+  let superficie = false;
+  let ancho = 0;
+  let reducir = false;
+  let interseccion = (_visible: boolean) => {};
+  let redimensionar = () => {};
+  let cambiarPreferencia = () => {};
+  let limpiar: (() => void) | undefined;
+  let cancelaciones = 0;
+  const animaciones: { fotogramas: Keyframe[]; duracion: number }[] = [];
+  const rectangulo = () => ({ width: ancho, height: ancho });
+  const nodo = {
+    querySelector: (selector: string) => {
+      assert.equal(selector, 'svg.recharts-surface');
+      return superficie ? { getBoundingClientRect: rectangulo } : null;
+    },
+    getBoundingClientRect: rectangulo,
+    animate: (fotogramas: Keyframe[], opciones: { duration: number }) => {
+      animaciones.push({ fotogramas, duracion: opciones.duration });
+      return { cancel: () => { cancelaciones++; } };
+    },
+  };
+  const react = {
+    useRef: (valor: unknown) => ({ current: valor === null ? nodo : valor }),
+    useEffect: (efecto: () => (() => void) | undefined) => { limpiar = efecto(); },
+  };
+  class Interseccion {
+    constructor(notificar: (entradas: { isIntersecting: boolean }[]) => void) {
+      interseccion = visible => notificar([{ isIntersecting: visible }]);
+    }
+    observe() {}
+    disconnect() {}
+  }
+  class Observador {
+    constructor(notificar: () => void) { redimensionar = notificar; }
+    observe() {}
+    disconnect() {}
+  }
+  const ventana = {
+    matchMedia: (consulta: string) => {
+      assert.equal(consulta, '(prefers-reduced-motion: reduce)');
+      return {
+        get matches() { return reducir; },
+        addEventListener: (_evento: string, escuchar: () => void) => { cambiarPreferencia = escuchar; },
+        removeEventListener() {},
+      };
+    },
+  };
+  new Function('exports','require','window','IntersectionObserver','MutationObserver','ResizeObserver',outputText)(
+    exportados, (id: string) => id === 'react' ? react : require(id), ventana, Interseccion, Observador, Observador,
+  );
+  const historial = new Set<string>();
+  exportados.EntradaGrafico({ id:'circular', direccion:'circular', children:null, historial });
+  interseccion(true);
+  assert.equal(animaciones.length, 0);
+  assert.equal(historial.size, 0);
+  superficie = true;
+  redimensionar();
+  assert.equal(animaciones.length, 0);
+  ancho = 240;
+  redimensionar();
+  assert.equal(animaciones[0].duracion, 620);
+  assert.ok(animaciones[0].fotogramas.length > 2);
+  assert.notEqual(animaciones[0].fotogramas[0].clipPath, animaciones[0].fotogramas.at(-1)?.clipPath);
+  assert.equal(historial.has('circular'), true);
+  interseccion(false);
+  interseccion(true);
+  assert.equal(animaciones.length, 1);
+  reducir = true;
+  cambiarPreferencia();
+  assert.equal(cancelaciones, 1);
+  limpiar?.();
+  exportados.EntradaGrafico({ id:'resumen', svg:false, children:null, historial });
+  interseccion(true);
+  assert.equal(animaciones.length, 1);
+  assert.equal(historial.has('resumen'), true);
+  limpiar?.();
+  reducir = false;
+  exportados.EntradaGrafico({ id:'barras', children:null, direccion:'vertical', historial });
+  interseccion(true);
+  assert.equal(animaciones[1].duracion, 620);
+  assert.match(String(animaciones[1].fotogramas[0].clipPath), /inset/);
+  limpiar?.();
+});
+
+test('Accesos de evaluadores: cinco sujetos, sin datos reales, auditoría privada y reversión que conserva eventos', async t => {
+  const { fechaAccesoLima, leerPerfilDemo } = await import('../src/lib/accesosSistema.ts');
+  assert.equal(fechaAccesoLima('2026-12-04T02:04:05Z'), '03/12/2026 21:04:05');
+  assert.equal(leerPerfilDemo({ codigo:'ING-0006',nombre:'Intruso',aislado:true }), null);
+  const db = await prepararBase();
+  t.after(() => db.close());
+  await db.exec(`
+    alter table public.usuarios add column codigo_institucional text;
+    update public.usuarios set codigo_institucional='PRUEBA-'||id;
+    -- Simula un catálogo saneado; los auxiliares ficticios se crearon con
+    -- privilegios por defecto en prepararBase.
+    do $$ declare f record; begin
+      for f in select p.oid::regprocedure firma from pg_proc p join pg_namespace n on n.oid=p.pronamespace
+        where n.nspname='public' and p.prokind='f' loop
+        execute format('revoke execute on function %s from public', f.firma);
+      end loop;
+    end $$;
+  `);
+  const url = (archivo: string) => new URL('../supabase/' + archivo, import.meta.url);
+  const migracion = await readFile(url('migrations/20261204_01_accesos_evaluacion.sql'), 'utf8');
+  const protecciones = [
+    'sigue_impedir_edicion_bloqueada',
+    'sigue_proteger_indicador_bloqueo',
+  ];
+  for (const nombre of protecciones) {
+    await db.exec(`grant execute on function public.${nombre}() to public`);
+  }
+
+  for (const [preparar, limpiar, error] of [
+    ["create function public.rpc_ordinaria() returns int language sql security definer as 'select 1'",
+      'drop function public.rpc_ordinaria()', /RPC no autorizada ejecutable/],
+    ["create function public.sigue_identificar_evaluador(int) returns int language sql security definer as 'select 1'",
+      'drop function public.sigue_identificar_evaluador(int)', /RPC no autorizada ejecutable/],
+    ['create view public.vista_demo_prueba as select 1 as id; grant select(id) on public.vista_demo_prueba to public',
+      'drop view public.vista_demo_prueba', /permisos sobre la relación .*vista_demo_prueba/],
+    ["create schema graphql_public; grant usage on schema graphql_public to public; create function graphql_public.rpc_invocadora() returns int language sql as 'select 1'",
+      'drop schema graphql_public cascade', /RPC no autorizada ejecutable/],
+    ['grant select on storage.objects to public',
+      'revoke select on storage.objects from public', /permisos sobre la relación storage.objects/],
+    ['create schema api_extra; grant usage on schema api_extra to public; create table api_extra.institucional(id int); grant select on api_extra.institucional to public',
+      'drop schema api_extra cascade', /permisos sobre la relación api_extra.institucional/],
+    ["create schema api_extra; grant usage on schema api_extra to public; create function api_extra.privilegiada() returns int language sql security definer as 'select 1'",
+      'drop schema api_extra cascade', /RPC no autorizada ejecutable/],
+    ['create schema api_extra; grant create on schema api_extra to public',
+      'drop schema api_extra', /CREATE en el esquema api_extra/],
+  ] as const) {
+    await db.exec(preparar);
+    await assert.rejects(db.exec(migracion), error);
+    await db.exec('rollback');
+    assert.equal(await escalar(db,"select count(*)::int from pg_roles where rolname='sigue_demo'"),0);
+    await db.exec(limpiar);
+  }
+  const proteccionesAntes = await db.query(`
+    select p.oid, pg_get_functiondef(p.oid) as definicion, p.proacl::text as acl,
+      (select array_agg(t.oid order by t.oid) from pg_trigger t where t.tgfoid=p.oid) as triggers
+    from pg_proc p where p.oid in ('public.sigue_impedir_edicion_bloqueada()'::regprocedure,
+                                  'public.sigue_proteger_indicador_bloqueo()'::regprocedure)
+    order by p.oid
+  `);
+  await db.exec(`
+    alter default privileges in schema public grant all on tables to anon,authenticated,service_role;
+    alter default privileges in schema public grant all on sequences to anon,authenticated,service_role;
+  `);
+  await db.exec(migracion);
+  assert.equal(await escalar(db,"select pg_has_role('authenticator','sigue_demo','SET')"),true);
+  assert.equal(await escalar(db,"select pg_has_role('authenticator','sigue_demo','USAGE')"),false);
+  assert.equal(await escalar(db,"select has_table_privilege('service_role','public.sigue_historial_accesos','select')"),false);
+  assert.equal(await escalar(db,"select has_sequence_privilege('authenticated','public.sigue_historial_accesos_id_seq','usage')"),false);
+  await db.exec('set role sigue_demo');
+  for (const nombre of protecciones) {
+    assert.equal(await escalar(db,`select has_function_privilege('public.${nombre}()', 'execute')`),true);
+    await assert.rejects(db.query(`select public.${nombre}()`), /trigger functions can only be called as triggers/);
+    await assert.rejects(db.query(`select to_jsonb(public.${nombre}())`), /trigger functions can only be called as triggers/);
+  }
+  await db.exec('reset role');
+  await assert.rejects(db.query("update public.sigue_evaluadores_demo set emisor='https://clerk.example.test', sujeto='user_auxiliar' where codigo='ING-0001'"),/perfil institucional/);
+  const nombres = ['Jaime','Roxana','Violeta','Charlie','Rosa'];
+  async function sesion(sub: string, rol: 'authenticated' | 'sigue_demo', sid: string) {
+    await db.exec('reset role');
+    await db.query("select set_config('request.jwt.claims',$1,false)", [JSON.stringify({ sub, role:rol, sid, iss:'https://clerk.example.test' })]);
+    await db.exec('set role ' + rol);
+  }
+  for (const [indice,nombre] of nombres.entries()) {
+    const codigo = 'ING-000' + (indice + 1);
+    const sub = 'user_demo_' + indice;
+    await db.exec('reset role');
+    await db.query("update public.sigue_evaluadores_demo set emisor='https://clerk.example.test', sujeto=$1 where codigo=$2",[sub,codigo]);
+    await sesion(sub,'sigue_demo','sesion-' + indice);
+    assert.deepEqual(await escalar(db,'select public.sigue_identificar_evaluador()'),{codigo,nombre,aislado:true});
+    await assert.rejects(db.query('select id from public.estudiantes'),/permission denied/);
+    await assert.rejects(db.query('select id from public.sigue_historial_accesos'),/permission denied/);
+    await assert.rejects(db.query("select public.sigue_registrar_evento_acceso('Intento rechazado')"),/Evento o sesión inválida/);
+    await db.query("select public.sigue_registrar_evento_acceso('Inicio verificado')");
+    await db.query("select public.sigue_registrar_evento_acceso('Inicio verificado')");
+  }
+  await sesion('user_demo_1','authenticated','equivocada');
+  assert.equal((await escalar(db,'select public.sigue_identificar_evaluador()') as { aislado:boolean }).aislado,false);
+  await assert.rejects(db.query("select public.sigue_registrar_evento_acceso('Inicio verificado')"),/sin aislamiento/);
+  await sesion('user_auxiliar','authenticated','sesion-aux');
+  await db.query("select public.sigue_registrar_evento_acceso('Inicio verificado')");
+  await db.query("select public.sigue_registrar_evento_acceso('Solicitud por inactividad')");
+  assert.equal(await escalar(db,'select count(id)::int from public.sigue_historial_accesos'),0);
+  await assert.rejects(db.query("insert into public.sigue_historial_accesos(nombre) values('falso')"),/permission denied/);
+  for (const sub of [adminSub,directoraSub]) {
+    await sesion(sub,'authenticated','sesion-institucional');
+    assert.equal(await escalar(db,"select count(id)::int from public.sigue_historial_accesos where tipo='Demostración'"),5);
+    assert.equal(await escalar(db,"select count(id)::int from public.sigue_historial_accesos where tipo='Institucional'"),2);
+    assert.equal(await escalar(db,'select count(*)::int from public.sigue_filtro_usuarios_accesos()'),6);
+    await assert.rejects(db.query('select sesion from public.sigue_historial_accesos'),/permission denied/);
+  }
+  await db.exec('reset role');
+  await db.exec(await readFile(url('verificar_accesos_evaluacion.sql'),'utf8'));
+  const marcas = await db.query('select id, ocurrido_en from public.sigue_historial_accesos order by id');
+  await db.exec(await readFile(url('reversion_accesos_evaluacion.sql'),'utf8'));
+  assert.deepEqual((await db.query('select id, ocurrido_en from sigue_accesos_archivo.sigue_historial_accesos order by id')).rows, marcas.rows);
+  assert.deepEqual((await db.query(`
+    select p.oid, pg_get_functiondef(p.oid) as definicion, p.proacl::text as acl,
+      (select array_agg(t.oid order by t.oid) from pg_trigger t where t.tgfoid=p.oid) as triggers
+    from pg_proc p where p.oid in ('public.sigue_impedir_edicion_bloqueada()'::regprocedure,
+                                  'public.sigue_proteger_indicador_bloqueo()'::regprocedure)
+    order by p.oid
+  `)).rows, proteccionesAntes.rows);
+  assert.equal(await escalar(db,'select count(*)::int from sigue_accesos_archivo.sigue_historial_accesos'),7);
+});
+
+test('Los cinco nombres de evaluación renderizan el mismo proveedor ficticio y las mismas opciones de consulta', async () => {
+  const require = createRequire(import.meta.url);
+  async function cargar(archivo: string, dependencias: Record<string, unknown> = {}) {
+    const original = await readFile(new URL('../src/components/' + archivo, import.meta.url), 'utf8');
+    const { outputText } = ts.transpileModule(original, {
+      compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX, target: ts.ScriptTarget.ES2022 },
+    });
+    const exports: Record<string, unknown> = {};
+    new Function('exports','require',outputText)(exports, (id: string) => id in dependencias ? dependencias[id] : require(id));
+    return exports;
+  }
+  const contexto = require('react').createContext(null);
+  const proveedor = await cargar('demo/demoContext.tsx', {
+    '../../context/AppContext': { AppContext: contexto },
+    '../../context/ConsultaAnualContext': {
+      ConsultaAnualProvider: ({ children }: { children: unknown }) => children,
+    },
+  });
+  const recibir = () => {
+    const valor = require('react').useContext(contexto) as {
+      estudiantes: Estudiante[]; listas: ListaUtil[]; recepciones: Recepcion[];
+      soloLecturaDemo: boolean; cliente: { from: unknown }; eliminarListaUtil: () => void;
+    };
+    assert.equal(valor.soloLecturaDemo, true);
+    assert.throws(() => valor.cliente.from, /solo lectura/);
+    assert.throws(() => valor.eliminarListaUtil(), /solo lectura/);
+    return createElement('p', { id: 'fixture' }, JSON.stringify([
+      ...valor.estudiantes.map(e => e.codigo), ...valor.listas.map(l => l.id), ...valor.recepciones.map(r => r.id),
+    ]));
+  };
+  const dependencias: Record<string, unknown> = {
+    './demo/demoContext': proveedor,
+    './demo/registrosConsulta': {},
+    '../lib/permisosRoles': { puedeAbrir: () => true },
+    './Header': { default: ({ evaluador }: { evaluador: { codigo: string; nombre: string } }) =>
+      createElement('p', {}, evaluador.codigo + ' · ' + evaluador.nombre + ' Modo demostración') },
+    './Sidebar': { default: () => createElement('nav', {}, 'Años escolares') },
+    './demo/ViewMiPerfil': { default: () => null },
+  };
+  for (const nombre of ['Inicio','Estudiantes','Utiles','ListasUtiles','Recepcion','ControlStock','Movimientos','Prediccion','Alertas','Reportes','Usuarios','Auditoria','AniosEscolares']) {
+    dependencias['./View' + nombre] = { default: nombre === 'Inicio' ? recibir : () => null };
+  }
+  const { default: Demo } = await cargar('DemoJaime.tsx', dependencias) as { default: ComponentType<{ perfil: { codigo: string; nombre: string }; onLogout: () => void }> };
+  let fixture: string | undefined;
+  for (const [indice,nombre] of ['Jaime','Roxana','Violeta','Charlie','Rosa'].entries()) {
+    const codigo = 'ING-000' + (indice + 1);
+    const html = renderToStaticMarkup(createElement(Demo,{ perfil:{codigo,nombre},onLogout(){} }));
+    assert.ok(html.includes(codigo + ' · ' + nombre));
+    assert.match(html,/Modo demostración/);
+    assert.match(html,/Años escolares/);
+    const muestra = html.match(/<p id="fixture">(.*?)<\/p>/)?.[1];
+    assert.ok(muestra?.includes('EST-DEMO-001') && muestra.includes('demo-r2'));
+    if (indice === 0) fixture = muestra;
+    else assert.equal(muestra, fixture);
+  }
 });
