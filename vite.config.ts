@@ -5,6 +5,10 @@ import {defineConfig} from 'vite';
 
 export default defineConfig(() => {
   return {
+    build: { rollupOptions: { input: {
+      institucional: path.resolve(__dirname, 'index.html'),
+      evaluadores: path.resolve(__dirname, 'evaluadores.html'),
+    } } },
     plugins: [react(), tailwindcss()],
     resolve: {
       alias: {

@@ -4,7 +4,7 @@ import { fechaAccesoLima } from "../lib/accesosSistema";
 
 const paginaMaxima = 25;
 const campo = "mt-1 block w-full rounded-xl border border-slate-200 bg-white p-2 text-sm";
-const eventos = ["Inicio verificado", "Solicitud de cierre", "Solicitud por inactividad"];
+const eventos = ["Inicio verificado", "Cierre verificado", "Solicitud de cierre", "Solicitud por inactividad"];
 type Fila = { id: number; codigo: string | null; nombre: string; tipo: string; perfil: string; evento: string; resultado: string; ocurrido_en: string };
 
 export default function HistorialAccesos() {

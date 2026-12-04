@@ -1,4 +1,4 @@
-import { leerPerfilDemo, registrarAcceso, type PerfilDemo, type EventoAcceso } from './lib/accesosSistema';
+import { registrarAcceso, type EventoAcceso } from './lib/accesosSistema';
 import { medirLectura } from './lib/rendimientoLecturas';
 import { useCallback, useEffect, useState } from "react";
 import { useClerk } from "@clerk/react";
@@ -29,7 +29,6 @@ import ViewVerificarCorreo from "./components/ViewVerificarCorreo";
 import ViewRestablecerContrasena from "./components/ViewRestablecerContrasena";
 import ViewCambioObligatorio from "./components/ViewCambioObligatorio";
 import { esRolSIGUE, puedeAbrir, type RolSIGUE } from "./lib/permisosRoles";
-import DemoJaime from "./components/DemoJaime";
 import { limpiarDemo } from './lib/demoAniosStorage';
 import ViewAniosEscolares from './components/ViewAniosEscolares';
 import ConsultaPeriodo from './components/ConsultaPeriodo';
@@ -167,11 +166,9 @@ export default function App() {
   const [verificandoSesion, setVerificandoSesion] = useState(true);
   const [errorAcceso, setErrorAcceso] = useState("");
   const [reintento, setReintento] = useState(0);
-  const [demoValidada, setDemoValidada] = useState<{ identidad: string; perfil: PerfilDemo }>();
 
   const esRutaRecuperacion = window.location.pathname === "/restablecer-contrasena";
   const esClerk = isSignedIn === true && !!clerkUserId;
-  const esJaimeAnterior = esClerk && !!import.meta.env.VITE_DEMO_CLERK_USER_ID && clerkUserId === import.meta.env.VITE_DEMO_CLERK_USER_ID;
   const identidadActual = esClerk ? `clerk:${clerkUserId}` : sesionSupabase ? `supabase:${sesionSupabase.user.id}` : null;
 
   const verificarSupabase = useCallback(async (session: Session): Promise<PerfilValidado> => {
@@ -222,7 +219,6 @@ export default function App() {
     setRol(null);
     setPerfilId(null);
     setIdentidadValidada(null);
-    setDemoValidada(undefined);
     setRequiereCambio(false);
     setErrorAcceso("");
   }, []);
@@ -265,7 +261,7 @@ export default function App() {
     }
 
     // No desmontar módulos ni formularios al actualizar tokens de la MISMA identidad.
-    if (demoValidada?.identidad === identidadActual || (identidadValidada === identidadActual && rol && perfilId)) {
+    if (identidadValidada === identidadActual && rol && perfilId) {
       setVerificandoSesion(false);
       return () => { activo = false; };
     }
@@ -273,20 +269,6 @@ export default function App() {
     setVerificandoSesion(true);
     const verificar = async () => {
       try {
-        if (esClerk) {
-          const { data, error } = await medirLectura("identidad de evaluación Clerk", () =>
-            supabaseClerk.rpc("sigue_identificar_evaluador"));
-          if (!activo) return;
-          const demo = leerPerfilDemo(data);
-          if (demo?.aislado || (esJaimeAnterior && (!demo || demo.codigo === "ING-0001"))) {
-            setDemoValidada({ identidad: identidadActual, perfil: demo ?? { codigo: "ING-0001", nombre: "Jaime" } });
-            if (demo?.aislado) void registrarAcceso(supabaseClerk, "Inicio verificado").catch(() => undefined);
-            return;
-          }
-          if (demo || (error && error.code !== "PGRST202")) {
-            throw new Error("No se pudo verificar el aislamiento de la cuenta de evaluación.");
-          }
-        }
         const perfil = esClerk && clerkUserId
           ? await verificarClerk(clerkUserId)
           : sesionSupabase
@@ -311,7 +293,7 @@ export default function App() {
     };
     queueMicrotask(() => { if (activo) void verificar(); });
     return () => { activo = false; };
-  }, [clerkCargado, supabaseInicializado, identidadActual, identidadValidada, rol, perfilId, esClerk, clerkUserId, esJaimeAnterior, demoValidada, supabaseClerk, sesionSupabase?.user.id, verificarClerk, verificarSupabase, limpiarEstado, reintento]);
+  }, [clerkCargado, supabaseInicializado, identidadActual, identidadValidada, rol, perfilId, esClerk, clerkUserId, supabaseClerk, sesionSupabase?.user.id, verificarClerk, verificarSupabase, limpiarEstado, reintento]);
 
   // Cerrar sesión tras 10 minutos de inactividad real, sin reiniciar al cambiar pestaña.
   useEffect(() => {
@@ -377,7 +359,6 @@ export default function App() {
   const perfilVigente = identidadActual !== null && identidadValidada === identidadActual;
   const permitirDatos = autenticado && perfilVigente && !!rol && !requiereCambio;
 
-  if (demoValidada && demoValidada.identidad === identidadActual) return <DemoJaime perfil={demoValidada.perfil} onLogout={() => void cerrarSesion()} />;
 
   return (
     <AppProvider key={JSON.stringify([identidadActual, perfilId, rol])} cliente={cliente} habilitado={permitirDatos} idUsuario={perfilId} rolUsuario={rol}>

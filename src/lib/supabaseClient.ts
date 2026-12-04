@@ -4,16 +4,19 @@ import {
   type Session,
 } from "@supabase/supabase-js";
 
+export const entradaEvaluadores = typeof document !== "undefined" && !!document.querySelector('meta[name="sigue-entrada"][content="evaluadores"]');
 const supabaseUrl = import.meta.env.VITE_SUPABASE_URL as string;
 const supabaseAnonKey = import.meta.env.VITE_SUPABASE_ANON_KEY as string;
 
-if (!supabaseUrl || !supabaseAnonKey) {
+if (!entradaEvaluadores && (!supabaseUrl || !supabaseAnonKey)) {
   throw new Error(
     "Faltan las variables de entorno de Supabase."
   );
 }
 
-export const supabase = createClient(
+export const supabase = entradaEvaluadores ? new Proxy({} as ReturnType<typeof createClient>, {
+  get() { throw new Error("Cliente institucional deshabilitado en evaluación."); },
+}) : createClient(
   supabaseUrl,
   supabaseAnonKey
 );
@@ -28,7 +31,7 @@ function notificarCambio() {
 }
 
 // Escuchar desde el inicio, no cuando se abra la vista.
-supabase.auth.onAuthStateChange((evento, sesion) => {
+if (!entradaEvaluadores) supabase.auth.onAuthStateChange((evento, sesion) => {
   if (evento === "PASSWORD_RECOVERY") {
     sesionRecuperacion = sesion;
     notificarCambio();
