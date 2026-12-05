@@ -8,7 +8,19 @@ export default defineConfig(() => {
     build: { rollupOptions: { input: {
       institucional: path.resolve(__dirname, 'index.html'),
       evaluadores: path.resolve(__dirname, 'evaluadores.html'),
-    } } },
+    },
+      output: {
+        // Las librerías cambian poco: en archivos aparte, el navegador las reutiliza
+        // de su caché aunque publiquemos una versión nueva de SIGUE (software verde).
+        manualChunks(id) {
+          if (!id.includes('node_modules')) return undefined;
+          if (/node_modules\/(react|react-dom|scheduler)\//.test(id)) return 'react';
+          if (id.includes('node_modules/@supabase/')) return 'supabase';
+          if (id.includes('node_modules/@clerk/')) return 'clerk';
+          return undefined;
+        },
+      },
+    } },
     plugins: [react(), tailwindcss()],
     resolve: {
       alias: {

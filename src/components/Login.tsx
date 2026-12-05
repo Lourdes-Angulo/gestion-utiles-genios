@@ -2,7 +2,7 @@ import { medirLectura } from '../lib/rendimientoLecturas';
 import React, { useState } from "react";
 import { useSignIn } from "@clerk/react";
 import { supabase } from "../lib/supabaseClient";
-import logoColegio from "../logo-colegio.png";
+import logoColegio from "../logo-colegio.webp";
 
 import {
   LogIn,

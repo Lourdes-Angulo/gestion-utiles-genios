@@ -1,6 +1,6 @@
 
 import { useApp } from "../context/AppContext";
-import logoColegio from "../logo-colegio.png";
+import logoColegio from "../logo-colegio.webp";
 
 import {
   LayoutDashboard,

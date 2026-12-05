@@ -1,6 +1,6 @@
 import { registrarAcceso, type EventoAcceso } from './lib/accesosSistema';
 import { medirLectura } from './lib/rendimientoLecturas';
-import { useCallback, useEffect, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useState } from "react";
 import { useClerk } from "@clerk/react";
 import { useSupabaseClerk } from "./lib/useSupabaseClerk";
 import type { Session } from "@supabase/supabase-js";
@@ -10,33 +10,35 @@ import { supabase } from "./lib/supabaseClient";
 import Sidebar from "./components/Sidebar";
 import Header from "./components/Header";
 import Login from "./components/Login";
-import ViewInicio from "./components/ViewInicio";
-import ViewInicioPersonal from "./components/ViewInicioPersonal";
-import ViewEstudiantes from "./components/ViewEstudiantes";
-import ViewEstudiantesAsignados from "./components/ViewEstudiantesAsignados";
-import ViewUtiles from "./components/ViewUtiles";
-import ViewListasUtiles from "./components/ViewListasUtiles";
-import ViewRecepcion from "./components/ViewRecepcion";
-import ViewControlStock from "./components/ViewControlStock";
-import ViewMovimientos from "./components/ViewMovimientos";
-import ViewPrediccion from "./components/ViewPrediccion";
-import ViewAlertas from "./components/ViewAlertas";
-import ViewReportes from "./components/ViewReportes";
-import ViewUsuarios from "./components/ViewUsuarios";
-import ViewAuditoria from "./components/ViewAuditoria";
-import ViewMiPerfil from "./components/ViewMiPerfil";
-import ViewVerificarCorreo from "./components/ViewVerificarCorreo";
-import ViewRestablecerContrasena from "./components/ViewRestablecerContrasena";
-import ViewCambioObligatorio from "./components/ViewCambioObligatorio";
+const ViewInicio = lazy(() => import("./components/ViewInicio"));
+const ViewInicioPersonal = lazy(() => import("./components/ViewInicioPersonal"));
+const ViewEstudiantes = lazy(() => import("./components/ViewEstudiantes"));
+const ViewEstudiantesAsignados = lazy(() => import("./components/ViewEstudiantesAsignados"));
+const ViewUtiles = lazy(() => import("./components/ViewUtiles"));
+const ViewListasUtiles = lazy(() => import("./components/ViewListasUtiles"));
+const ViewRecepcion = lazy(() => import("./components/ViewRecepcion"));
+const ViewControlStock = lazy(() => import("./components/ViewControlStock"));
+const ViewMovimientos = lazy(() => import("./components/ViewMovimientos"));
+const ViewPrediccion = lazy(() => import("./components/ViewPrediccion"));
+const ViewAlertas = lazy(() => import("./components/ViewAlertas"));
+const ViewReportes = lazy(() => import("./components/ViewReportes"));
+const ViewUsuarios = lazy(() => import("./components/ViewUsuarios"));
+const ViewAuditoria = lazy(() => import("./components/ViewAuditoria"));
+const ViewMiPerfil = lazy(() => import("./components/ViewMiPerfil"));
+const ViewVerificarCorreo = lazy(() => import("./components/ViewVerificarCorreo"));
+const ViewRestablecerContrasena = lazy(() => import("./components/ViewRestablecerContrasena"));
+const ViewCambioObligatorio = lazy(() => import("./components/ViewCambioObligatorio"));
 import { esRolSIGUE, puedeAbrir, type RolSIGUE } from "./lib/permisosRoles";
 import { limpiarDemo } from './lib/demoAniosStorage';
-import ViewAniosEscolares from './components/ViewAniosEscolares';
-import ConsultaPeriodo from './components/ConsultaPeriodo';
+const ViewAniosEscolares = lazy(() => import("./components/ViewAniosEscolares"));
+const ConsultaPeriodo = lazy(() => import("./components/ConsultaPeriodo"));
 import { useConsultaAnual } from './context/ConsultaAnualContext';
 import { requiereConsultaAnual, vistasAnuales } from './lib/consultaAnual';
 
 type Props = { onLogout: () => void; rol: RolSIGUE };
 type PerfilValidado = { id: string; rol: RolSIGUE; requiereCambio: boolean };
+// Cada pantalla se descarga recién cuando alguien la abre (software verde).
+const Cargando = () => <div className="flex flex-1 items-center justify-center p-6 text-sm text-slate-500">Cargando...</div>;
 const INACTIVIDAD_MS = 10 * 60 * 1000;
 const ACTIVIDAD_KEY = "sigue:ultima_actividad";
 
@@ -143,11 +145,11 @@ function MainLayout({ onLogout, rol }: Props) {
           {modo === 'demo' && !consultaAnual && vistaActiva !== 'anios_escolares' && <p className="shrink-0 bg-amber-50 px-4 py-2 text-xs text-amber-900">Consulta anual en modo demostración. Este módulo institucional está pendiente de integración con la simulación.</p>}
           {modo !== 'demo' && !seleccionado && vistasAnuales.includes(vistaActiva) && !lecturasInicialesPendientes.includes('años') && <p role="status" className="shrink-0 bg-amber-50 px-4 py-2 text-xs text-amber-900">{errorPeriodos || 'Integración anual pendiente. Registros operativos sin período verificado.'}</p>}
           {vistasConFormulario.filter(vista => puedeAbrir(rol, vista)).map(vista => <div key={vista} hidden={vista !== vistaActiva || consultaAnual} style={{ display: vista !== vistaActiva || consultaAnual ? 'none' : undefined }} className="flex min-h-0 flex-1 flex-col overflow-hidden">
-            {renderVista(vista)}
+            <Suspense fallback={<Cargando />}>{renderVista(vista)}</Suspense>
           </div>)}
           {consultaAnual && (modo !== "demo" && dependencias[vistaActiva]?.some(tabla => lecturasInicialesPendientes.includes(tabla))
             ? <p role="status" className="m-4 rounded-xl bg-white p-4 text-sm">Consultando el período escolar…</p>
-            : <ConsultaPeriodo vista={vistaActiva} consultaEstudiantes={consultaEstudiantes} />)}
+            : <Suspense fallback={<Cargando />}><ConsultaPeriodo vista={vistaActiva} consultaEstudiantes={consultaEstudiantes} /></Suspense>)}
         </main>
       </div>
     </div>
@@ -362,6 +364,7 @@ export default function App() {
 
   return (
     <AppProvider key={JSON.stringify([identidadActual, perfilId, rol])} cliente={cliente} habilitado={permitirDatos} idUsuario={perfilId} rolUsuario={rol}>
+      <Suspense fallback={<Cargando />}>
       {esRutaRecuperacion ? <ViewRestablecerContrasena />
         : !autenticado ? <Login onLoginSuccess={() => { /* onAuthStateChange actualiza la sesión */ }} />
         : autenticado && perfilVigente && rol && requiereCambio
@@ -378,6 +381,7 @@ export default function App() {
                 </div>
               </div>
             </div>}
+      </Suspense>
     </AppProvider>
   );
 }

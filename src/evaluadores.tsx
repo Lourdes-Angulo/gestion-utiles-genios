@@ -1,10 +1,11 @@
 import { ClerkProvider, SignIn, useAuth, useClerk } from '@clerk/react';
 import { esES } from '@clerk/localizations';
-import { useEffect, useState } from 'react';
+import { lazy, Suspense, useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
-import DemoJaime from './components/DemoJaime';
+// La demostración se descarga recién después de iniciar sesión (software verde).
+const DemoJaime = lazy(() => import('./components/DemoJaime'));
 import { leerPerfilDemo, type PerfilDemo } from './lib/accesosSistema';
-import logoColegio from './logo-colegio.png';
+import logoColegio from './logo-colegio.webp';
 import './index.css';
 import './evaluadores.css';
 
@@ -130,7 +131,9 @@ function Evaluadores() {
   if (isSignedIn && sessionId && verificada?.id === sessionId) {
     return <>
       {error && <p role="alert" className="fixed inset-x-0 top-0 z-50 bg-rose-50 p-4 text-rose-900">{error}</p>}
-      <DemoJaime onLogout={() => void cerrar()} perfil={verificada.perfil} />
+      <Suspense fallback={<div className="flex h-screen items-center justify-center text-sm text-slate-500">Cargando...</div>}>
+        <DemoJaime onLogout={() => void cerrar()} perfil={verificada.perfil} />
+      </Suspense>
     </>;
   }
   return <main className="grid min-h-dvh place-items-center bg-[#f5f7f8] bg-[radial-gradient(ellipse_at_top,#e4f3eb,transparent_55%)] px-4 py-6 font-sans antialiased">

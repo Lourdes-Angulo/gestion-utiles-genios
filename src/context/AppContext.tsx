@@ -442,18 +442,14 @@ export const AppProvider = ({ children, cliente, habilitado = false, idUsuario, 
     if (aResolver.length === 0 && aActualizar.length === 0 && utilesBajos.length === 0) return;
     // Resolver en Supabase
 
-    for (const a of aResolver) {
-
-      await supabase.from("alertas").update({ resuelta: true }).eq("id", a.id);
-
+    // Una sola consulta para todas las alertas resueltas, en lugar de una por alerta.
+    if (aResolver.length > 0) {
+      await supabase.from("alertas").update({ resuelta: true }).in("id", aResolver.map(a => a.id));
     }
     // Actualizar textos desactualizados en Supabase
 
-    for (const item of aActualizar) {
-
-      await supabase.from("alertas").update(item.nuevo).eq("id", item.id);
-
-    }
+    // Cada alerta lleva su propio texto, así que se envían en paralelo y no una tras otra.
+    await Promise.all(aActualizar.map(item => supabase.from("alertas").update(item.nuevo).eq("id", item.id)));
     // Crear nuevas en Supabase
 
     const nuevas: Alerta[] = utilesBajos.map((u, i) => {
